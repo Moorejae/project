@@ -1,0 +1,6 @@
+{
+  "name": "Ajaia Docs",
+  "description": "A lightweight, ultra-clean collaborative document editor with rich text formatting, Markdown import, and workspace sharing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
