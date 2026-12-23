@@ -3,6 +3,7 @@ export type DocumentFont = 'sans' | 'serif' | 'mono';
 export type SharePermission = 'edit' | 'view';
 export type DocumentVisibility = 'private' | 'public';
 export type InviteStatus = 'pending' | 'accepted' | 'declined';
+export type WorkspaceRole = 'admin' | 'editor' | 'viewer';
 
 export interface User {
   email: string;
@@ -20,13 +21,25 @@ export interface DocumentShare {
   grantedBy: string;
 }
 
+export interface DocumentVersion {
+  id: string;
+  title: string;
+  contentHtml: string;
+  fontFamily?: DocumentFont;
+  savedAt: string;
+  savedBy: string;
+  note?: string;
+}
+
 export interface Workspace {
   id: string;
   name: string;
   description?: string;
   ownerEmail: string;
   memberEmails: string[];
+  memberRoles?: Record<string, WorkspaceRole>;
   pendingMemberEmails?: string[];
+  pendingMemberRoles?: Record<string, WorkspaceRole>;
   createdAt: string;
   updatedAt: string;
 }
@@ -49,6 +62,7 @@ export type PendingInvite =
       description?: string;
       invitedBy: string;
       invitedAt: string;
+      role: WorkspaceRole;
     };
 
 export interface CreateWorkspaceInput {
@@ -56,6 +70,7 @@ export interface CreateWorkspaceInput {
   description?: string;
   ownerEmail: string;
   memberEmails?: string[];
+  memberRoles?: Record<string, WorkspaceRole>;
 }
 
 export interface UpdateWorkspaceInput {
@@ -81,6 +96,7 @@ export interface Document {
   visibility?: DocumentVisibility;
   workspaceId?: string | null;
   attachments?: DocumentAttachment[];
+  versions?: DocumentVersion[];
   ownerEmail: string;
   shares: DocumentShare[];
   createdAt: string;

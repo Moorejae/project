@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canContributeToWorkspace,
+  canManageWorkspace,
   canUserAccessDocument,
   canUserEditDocument,
   getUserDocumentPermission,
+  getUserWorkspaceRole,
   isUserInWorkspace,
 } from '../services/documentService';
 import type { Document, Workspace } from '../types/document';
@@ -137,4 +140,51 @@ test('pending workspace invitees are not members until they accept', () => {
   };
   assert.equal(isUserInWorkspace(wsWithPending, 'bob@ajaia.test'), false);
   assert.equal(isUserInWorkspace(wsWithPending, 'charlie@ajaia.test'), true);
+});
+
+test('workspace RBAC enforces owner, admin, editor, and viewer permissions', () => {
+  const rbacWs: Workspace = {
+    id: 'ws-rbac',
+    name: 'Engineering',
+    ownerEmail: 'alice@ajaia.test',
+    memberEmails: ['admin@ajaia.test', 'editor@ajaia.test', 'viewer@ajaia.test'],
+    memberRoles: {
+      'admin@ajaia.test': 'admin',
+      'editor@ajaia.test': 'editor',
+      'viewer@ajaia.test': 'viewer',
+    },
+    createdAt: '2026-12-23T08:00:00Z',
+    updatedAt: '2026-12-23T09:00:00Z',
+  };
+
+  const wsDoc: Document = {
+    id: 'doc-rbac',
+    title: 'Architecture',
+    contentHtml: '<p>Specs</p>',
+    visibility: 'private',
+    workspaceId: 'ws-rbac',
+    ownerEmail: 'alice@ajaia.test',
+    shares: [],
+    createdAt: '2026-12-23T09:00:00Z',
+    updatedAt: '2026-12-23T09:00:00Z',
+  };
+
+  assert.equal(getUserWorkspaceRole(rbacWs, 'alice@ajaia.test'), 'owner');
+  assert.equal(getUserWorkspaceRole(rbacWs, 'admin@ajaia.test'), 'admin');
+  assert.equal(getUserWorkspaceRole(rbacWs, 'editor@ajaia.test'), 'editor');
+  assert.equal(getUserWorkspaceRole(rbacWs, 'viewer@ajaia.test'), 'viewer');
+
+  assert.equal(canManageWorkspace(rbacWs, 'alice@ajaia.test'), true);
+  assert.equal(canManageWorkspace(rbacWs, 'admin@ajaia.test'), true);
+  assert.equal(canManageWorkspace(rbacWs, 'editor@ajaia.test'), false);
+  assert.equal(canManageWorkspace(rbacWs, 'viewer@ajaia.test'), false);
+
+  assert.equal(canContributeToWorkspace(rbacWs, 'editor@ajaia.test'), true);
+  assert.equal(canContributeToWorkspace(rbacWs, 'viewer@ajaia.test'), false);
+
+  assert.equal(getUserDocumentPermission(wsDoc, 'admin@ajaia.test', rbacWs), 'edit');
+  assert.equal(getUserDocumentPermission(wsDoc, 'editor@ajaia.test', rbacWs), 'edit');
+  assert.equal(getUserDocumentPermission(wsDoc, 'viewer@ajaia.test', rbacWs), 'view');
+  assert.equal(canUserEditDocument(wsDoc, 'viewer@ajaia.test', rbacWs), false);
+  assert.equal(canUserAccessDocument(wsDoc, 'viewer@ajaia.test', rbacWs), true);
 });

@@ -8,22 +8,29 @@ import {
   ChevronDown,
   Download,
   Eye,
+  FileDown,
   FileText,
   FileUp,
   Globe,
+  History,
   Image as ImageIcon,
   Italic,
   List,
   ListOrdered,
   Loader2,
   Paperclip,
+  Printer,
   Share2,
   Trash2,
   Type,
   Underline,
 } from 'lucide-react';
 import { Document, DocumentAttachment, DocumentFont, User, Workspace } from '../types/document';
-import { getDisplayUser, getUserDocumentPermission } from '../services/documentService';
+import {
+  getDisplayUser,
+  getUserDocumentPermission,
+  getUserWorkspaceRole,
+} from '../services/documentService';
 import {
   countWords,
   DraftImportMode,
@@ -33,10 +40,12 @@ import {
   mergeDraftHtml,
   validateDocumentTitle,
 } from '../utils/markdown';
+import { downloadMarkdownFile, exportDocumentToPdf } from '../utils/export';
 import { AttachmentModal } from './AttachmentModal';
 import { AvatarBadge } from './AvatarBadge';
 import { ImportModal } from './ImportModal';
 import { UserSwitcher } from './UserSwitcher';
+import { VersionHistoryModal } from './VersionHistoryModal';
 
 interface DocumentEditorProps {
   document: Document;
@@ -58,6 +67,8 @@ interface DocumentEditorProps {
     dataUrl: string;
   }) => Promise<Document>;
   onRemoveAttachment: (attachmentId: string) => Promise<Document>;
+  onSaveVersion: (note?: string) => Promise<Document>;
+  onRestoreVersion: (versionId: string) => Promise<Document>;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
   onOpenShare: () => void;
 }
@@ -96,6 +107,8 @@ export function DocumentEditor({
   onSaveDocument,
   onAttachFile,
   onRemoveAttachment,
+  onSaveVersion,
+  onRestoreVersion,
   onNotify,
   onOpenShare,
 }: DocumentEditorProps) {
@@ -108,9 +121,12 @@ export function DocumentEditor({
   const [formats, setFormats] = useState<ActiveFormats>(DEFAULT_FORMATS);
   const [isAttachModalOpen, setIsAttachModalOpen] = useState(false);
   const [isDraftImportOpen, setIsDraftImportOpen] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const [removingAttachmentId, setRemovingAttachmentId] = useState<string | null>(null);
 
   const editorRef = useRef<HTMLDivElement>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTitleRef = useRef<string>(doc.title);
   const pendingHtmlRef = useRef<string>(doc.contentHtml);
@@ -120,6 +136,7 @@ export function DocumentEditor({
   const currentDocIdRef = useRef(doc.id);
 
   const userPermission = getUserDocumentPermission(doc, activeUser.email, workspace);
+  const workspaceRole = workspace ? getUserWorkspaceRole(workspace, activeUser.email) : 'none';
   const isOwner = userPermission === 'owner';
   const canEdit = userPermission === 'owner' || userPermission === 'edit';
   const isPublic = doc.visibility === 'public';
@@ -127,6 +144,7 @@ export function DocumentEditor({
   const participantCount =
     1 + doc.shares.filter((s) => (s.status ?? 'accepted') === 'accepted').length;
   const attachments: DocumentAttachment[] = doc.attachments ?? [];
+  const versions = doc.versions ?? [];
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -161,6 +179,25 @@ export function DocumentEditor({
   useEffect(() => {
     setLastSavedAt(doc.updatedAt);
   }, [doc.updatedAt]);
+
+  // Close export dropdown on outside click or Escape
+  useEffect(() => {
+    if (!isExportMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setIsExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setIsExportMenuOpen(false);
+    };
+    window.document.addEventListener('mousedown', handlePointerDown);
+    window.document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.document.removeEventListener('mousedown', handlePointerDown);
+      window.document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isExportMenuOpen]);
 
   const flushSave = useCallback(async () => {
     if (debounceTimerRef.current) {
@@ -469,6 +506,62 @@ export function DocumentEditor({
     }
   };
 
+  const handleOpenHistory = async () => {
+    if (canEdit && (saveStatus === 'dirty' || saveStatus === 'saving')) {
+      await flushSave();
+    }
+    setIsHistoryOpen(true);
+  };
+
+  const handleSaveSnapshot = async (note?: string) => {
+    if (saveStatus === 'dirty' || saveStatus === 'saving') {
+      await flushSave();
+    }
+    const updated = await onSaveVersion(note);
+    if (isMountedRef.current && currentDocIdRef.current === doc.id) {
+      setLastSavedAt(updated.updatedAt);
+      setSaveStatus('saved');
+    }
+  };
+
+  const handleRestoreVersion = async (versionId: string) => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const updated = await onRestoreVersion(versionId);
+    if (isMountedRef.current && currentDocIdRef.current === doc.id) {
+      setTitle(updated.title);
+      setTitleError(null);
+      setFontFamily(updated.fontFamily ?? 'sans');
+      pendingTitleRef.current = updated.title;
+      pendingHtmlRef.current = updated.contentHtml;
+      lastSavedTitleRef.current = updated.title;
+      lastSavedHtmlRef.current = updated.contentHtml;
+      if (editorRef.current) {
+        editorRef.current.innerHTML = updated.contentHtml || '<p><br></p>';
+      }
+      setWordCount(countWords(updated.contentHtml));
+      setLastSavedAt(updated.updatedAt);
+      setSaveStatus('saved');
+      setIsHistoryOpen(false);
+    }
+  };
+
+  const handleExportMarkdown = () => {
+    const html = editorRef.current?.innerHTML ?? pendingHtmlRef.current;
+    const filename = downloadMarkdownFile(title || doc.title, html);
+    setIsExportMenuOpen(false);
+    onNotify('success', `Exported "${filename}".`);
+  };
+
+  const handleExportPdf = () => {
+    setIsExportMenuOpen(false);
+    window.setTimeout(() => {
+      exportDocumentToPdf(title || doc.title);
+    }, 60);
+  };
+
   const toolbarBtnClass = (active: boolean) =>
     `inline-flex h-8 w-8 items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 ${
       active
@@ -479,7 +572,7 @@ export function DocumentEditor({
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
+      <header className="print-hide sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex min-h-16 max-w-[1440px] flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-3 sm:px-5 py-2">
           {/* Left: Back & Title Input */}
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
@@ -570,10 +663,70 @@ export function DocumentEditor({
               </span>
             )}
 
+            {/* Version History Trigger */}
+            <button
+              type="button"
+              onClick={() => void handleOpenHistory()}
+              aria-label="Version history"
+              title="View version history"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 sm:px-3 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 whitespace-nowrap shrink-0"
+            >
+              <History className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+              <span className="hidden lg:inline">History</span>
+              {versions.length > 0 && (
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-slate-100 px-1 text-[10px] font-semibold tabular-nums text-slate-600">
+                  {versions.length}
+                </span>
+              )}
+            </button>
+
+            {/* Export Dropdown */}
+            <div ref={exportMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsExportMenuOpen((prev) => !prev)}
+                aria-haspopup="menu"
+                aria-expanded={isExportMenuOpen}
+                aria-label="Export document"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 sm:px-3 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                <span className="hidden sm:inline">Export</span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+              </button>
+
+              {isExportMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Export options"
+                  className="absolute right-0 mt-1.5 w-52 rounded-lg border border-slate-200 bg-white py-1 shadow-lg shadow-slate-900/10 z-40"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleExportMarkdown}
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs sm:text-sm text-slate-700 hover:bg-slate-50 transition-colors"
+                  >
+                    <FileDown className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
+                    <span>Markdown (.md)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleExportPdf}
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs sm:text-sm text-slate-700 hover:bg-slate-50 transition-colors"
+                  >
+                    <Printer className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
+                    <span>PDF / Print</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => void handleShareClick()}
-              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium text-white hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 whitespace-nowrap shrink-0"
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-3 sm:px-3.5 text-xs sm:text-sm font-medium text-white hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 whitespace-nowrap shrink-0"
             >
               <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Share</span>
@@ -774,16 +927,24 @@ export function DocumentEditor({
       </header>
 
       {/* Editor Canvas Area */}
-      <main className="flex-1 px-3 sm:px-6 lg:px-8 py-6 sm:py-10">
+      <main className="print-main flex-1 px-3 sm:px-6 lg:px-8 py-6 sm:py-10">
         <div className="mx-auto max-w-[820px]">
           {!isOwner && (
-            <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600">
+            <div className="print-hide mb-4 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600">
               <div className="flex items-center gap-2 min-w-0">
                 <AvatarBadge user={ownerUser} size="xs" />
                 <span className="truncate">
                   Owned by <strong className="font-semibold text-slate-900">{ownerUser.name}</strong>{' '}
                   {workspace
-                    ? `· In ${workspace.name} · Members can edit`
+                    ? canEdit
+                      ? `· In ${workspace.name} · ${
+                          workspaceRole === 'admin'
+                            ? 'Admin'
+                            : workspaceRole === 'owner'
+                              ? 'Owner'
+                              : 'Editor'
+                        } (can edit)`
+                      : `· In ${workspace.name} · Viewer (read-only)`
                     : canEdit
                       ? '· Shared with you to edit'
                       : isPublic
@@ -802,7 +963,8 @@ export function DocumentEditor({
           )}
 
           {/* Crisp White Paper Sheet */}
-          <div className="rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-900/4 px-6 sm:px-14 py-10 sm:py-14 min-h-[68vh]">
+          <div className="print-sheet rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-900/4 px-6 sm:px-14 py-10 sm:py-14 min-h-[68vh]">
+            <h1 className="hidden print-title">{title || doc.title}</h1>
             <div
               ref={editorRef}
               contentEditable={canEdit}
@@ -829,7 +991,7 @@ export function DocumentEditor({
           {attachments.length > 0 && (
             <section
               aria-labelledby="doc-attachments-heading"
-              className="mt-5 rounded-xl border border-slate-200 bg-white overflow-hidden"
+              className="print-hide mt-5 rounded-xl border border-slate-200 bg-white overflow-hidden"
             >
               <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
                 <div className="flex items-center gap-2 min-w-0">
@@ -915,7 +1077,7 @@ export function DocumentEditor({
             </section>
           )}
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-400 tabular-nums">
+          <div className="print-hide mt-4 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-400 tabular-nums">
             <span>
               {isOwner ? 'You own this document' : `Owned by ${ownerUser.name}`}
               {workspace ? ` · In ${workspace.name}` : isPublic ? ' · Public' : ' · Private'}
@@ -938,6 +1100,17 @@ export function DocumentEditor({
         targetDocumentTitle={title || doc.title}
         onClose={() => setIsDraftImportOpen(false)}
         onImport={handleImportIntoDraft}
+      />
+
+      <VersionHistoryModal
+        isOpen={isHistoryOpen}
+        documentTitle={title || doc.title}
+        currentFontFamily={fontFamily}
+        versions={versions}
+        canEdit={canEdit}
+        onClose={() => setIsHistoryOpen(false)}
+        onSaveSnapshot={handleSaveSnapshot}
+        onRestoreVersion={handleRestoreVersion}
       />
     </div>
   );

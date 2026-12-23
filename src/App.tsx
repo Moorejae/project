@@ -8,6 +8,7 @@ import {
   ToastMessage,
   User,
   Workspace,
+  WorkspaceRole,
 } from './types/document';
 import {
   addDocumentAttachment,
@@ -28,13 +29,16 @@ import {
   removeWorkspaceMember,
   respondToDocumentInvite,
   respondToWorkspaceInvite,
+  restoreDocumentVersion,
   revokeShare,
+  saveDocumentVersion,
   setPersistedActiveUserEmail,
   shareDocument,
   updateDocument,
   updateDocumentVisibility,
   updateSharePermission,
   updateWorkspace,
+  updateWorkspaceMemberRole,
 } from './services/documentService';
 import { DashboardView } from './components/DashboardView';
 import { DocumentEditor } from './components/DocumentEditor';
@@ -102,6 +106,10 @@ export default function App() {
         setDocuments(docs);
         setWorkspaces(wsList);
         setPendingInvites(invites);
+        setActiveWorkspace((prev) => {
+          if (!prev) return null;
+          return wsList.find((w) => w.id === prev.id) ?? null;
+        });
       } catch {
         pushToast('error', 'Failed to load workspace data.');
       } finally {
@@ -254,6 +262,40 @@ export default function App() {
         return next.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
       });
       pushToast('info', removed ? `Removed "${removed.name}".` : 'Attachment removed.');
+      return updated;
+    },
+    [activeDoc, activeUser.email, pushToast]
+  );
+
+  const handleSaveVersion = useCallback(
+    async (note?: string): Promise<Document> => {
+      if (!activeDoc) {
+        throw new Error('No active document.');
+      }
+      const updated = await saveDocumentVersion(activeDoc.id, activeUser.email, note);
+      setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
+      setDocuments((prev) => {
+        const next = prev.map((doc) => (doc.id === updated.id ? updated : doc));
+        return next.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      });
+      pushToast('success', note ? `Saved snapshot "${note}".` : 'Saved version snapshot.');
+      return updated;
+    },
+    [activeDoc, activeUser.email, pushToast]
+  );
+
+  const handleRestoreVersion = useCallback(
+    async (versionId: string): Promise<Document> => {
+      if (!activeDoc) {
+        throw new Error('No active document.');
+      }
+      const updated = await restoreDocumentVersion(activeDoc.id, versionId, activeUser.email);
+      setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
+      setDocuments((prev) => {
+        const next = prev.map((doc) => (doc.id === updated.id ? updated : doc));
+        return next.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      });
+      pushToast('success', 'Restored selected version (previous state saved).');
       return updated;
     },
     [activeDoc, activeUser.email, pushToast]
@@ -429,7 +471,12 @@ export default function App() {
 
   // Workspace CRUD handlers
   const handleCreateWorkspace = useCallback(
-    async (input: { name: string; description: string; memberEmails: string[] }) => {
+    async (input: {
+      name: string;
+      description: string;
+      memberEmails: string[];
+      memberRoles: Record<string, WorkspaceRole>;
+    }) => {
       setIsCreatingWorkspace(true);
       try {
         const ws = await createWorkspace({
@@ -437,6 +484,7 @@ export default function App() {
           description: input.description,
           ownerEmail: activeUser.email,
           memberEmails: input.memberEmails,
+          memberRoles: input.memberRoles,
         });
         setWorkspaces((prev) => [ws, ...prev]);
         setIsCreateWorkspaceOpen(false);
@@ -461,13 +509,40 @@ export default function App() {
   );
 
   const handleAddWorkspaceMember = useCallback(
-    async (email: string) => {
+    async (email: string, role: WorkspaceRole) => {
       if (!activeWorkspace) return;
-      const updated = await addWorkspaceMember(activeWorkspace.id, email, activeUser.email);
+      const updated = await addWorkspaceMember(activeWorkspace.id, email, activeUser.email, role);
       setActiveWorkspace(updated);
       setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
       const invitedUser = getDisplayUser(email);
-      pushToast('success', `Invitation sent to ${invitedUser.name} for ${updated.name}.`);
+      pushToast(
+        'success',
+        `Invited ${invitedUser.name} as ${
+          role === 'admin' ? 'Admin' : role === 'viewer' ? 'Viewer' : 'Editor'
+        } to ${updated.name}.`
+      );
+    },
+    [activeWorkspace, activeUser.email, pushToast]
+  );
+
+  const handleUpdateWorkspaceMemberRole = useCallback(
+    async (email: string, role: WorkspaceRole) => {
+      if (!activeWorkspace) return;
+      const updated = await updateWorkspaceMemberRole(
+        activeWorkspace.id,
+        email,
+        role,
+        activeUser.email
+      );
+      setActiveWorkspace(updated);
+      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      const targetUser = getDisplayUser(email);
+      pushToast(
+        'success',
+        `Updated ${targetUser.name} to ${
+          role === 'admin' ? 'Admin' : role === 'viewer' ? 'Viewer' : 'Editor'
+        }.`
+      );
     },
     [activeWorkspace, activeUser.email, pushToast]
   );
@@ -548,6 +623,8 @@ export default function App() {
           onSaveDocument={handleSaveActiveDocument}
           onAttachFile={handleAttachFile}
           onRemoveAttachment={handleRemoveAttachment}
+          onSaveVersion={handleSaveVersion}
+          onRestoreVersion={handleRestoreVersion}
           onNotify={pushToast}
           onOpenShare={() => setShareTargetDoc(activeDoc)}
         />
@@ -617,6 +694,7 @@ export default function App() {
           allUsers={users}
           onClose={() => setIsWorkspaceMembersOpen(false)}
           onAddMember={handleAddWorkspaceMember}
+          onUpdateMemberRole={handleUpdateWorkspaceMemberRole}
           onRemoveMember={handleRemoveWorkspaceMember}
           onRequestDeleteWorkspace={() => setPendingDeleteWorkspace(activeWorkspace)}
         />

@@ -4,6 +4,7 @@ import {
   Document,
   DocumentAttachment,
   DocumentShare,
+  DocumentVersion,
   DocumentVisibility,
   PendingInvite,
   SharePermission,
@@ -11,6 +12,7 @@ import {
   UpdateWorkspaceInput,
   User,
   Workspace,
+  WorkspaceRole,
 } from '../types/document';
 
 const STORAGE_KEY = 'ajaia_docs_records_v1';
@@ -52,7 +54,9 @@ function createSeedWorkspaces(): Workspace[] {
       description: 'Shared specs, architecture notes, and release plans visible to the whole team.',
       ownerEmail: 'alice@ajaia.test',
       memberEmails: ['bob@ajaia.test'],
+      memberRoles: { 'bob@ajaia.test': 'editor' },
       pendingMemberEmails: [],
+      pendingMemberRoles: {},
       createdAt: fourDaysAgo,
       updatedAt: sixHoursAgo,
     },
@@ -378,6 +382,33 @@ export async function updateDocument(
     throw new Error('Only the document owner can change visibility.');
   }
 
+  const contentChanged =
+    (updates.title !== undefined && updates.title.trim() !== current.title) ||
+    (updates.contentHtml !== undefined && updates.contentHtml !== current.contentHtml);
+
+  let nextVersions = current.versions ?? [];
+  if (contentChanged) {
+    const lastVersion = nextVersions[0];
+    const nowMs = Date.now();
+    const shouldCoalesce =
+      lastVersion &&
+      !lastVersion.note &&
+      lastVersion.savedBy.toLowerCase() === (requestingUserEmail ?? current.ownerEmail).toLowerCase() &&
+      nowMs - Date.parse(lastVersion.savedAt) < 30_000;
+
+    if (!shouldCoalesce) {
+      const snapshot: DocumentVersion = {
+        id: generateId('ver'),
+        title: current.title,
+        contentHtml: current.contentHtml,
+        fontFamily: current.fontFamily ?? 'sans',
+        savedAt: current.updatedAt,
+        savedBy: requestingUserEmail?.toLowerCase() ?? current.ownerEmail.toLowerCase(),
+      };
+      nextVersions = [snapshot, ...nextVersions].slice(0, 25);
+    }
+  }
+
   const updated: Document = {
     ...current,
     ...(updates.title !== undefined ? { title: updates.title.trim() } : {}),
@@ -386,6 +417,105 @@ export async function updateDocument(
     ...(updates.visibility !== undefined ? { visibility: updates.visibility } : {}),
     ...(updates.workspaceId !== undefined ? { workspaceId: updates.workspaceId } : {}),
     ...(updates.attachments !== undefined ? { attachments: updates.attachments } : {}),
+    versions: nextVersions,
+    updatedAt: new Date().toISOString(),
+  };
+
+  docs[index] = updated;
+  writeDocumentsToStorage(docs);
+  return updated;
+}
+
+/**
+ * Saves an explicit named version snapshot of the current document. Requires edit permission.
+ */
+export async function saveDocumentVersion(
+  docId: string,
+  requestingUserEmail: string,
+  note?: string
+): Promise<Document> {
+  await delay(60);
+  const docs = readDocumentsFromStorage();
+  const index = docs.findIndex((doc) => doc.id === docId);
+  if (index === -1) {
+    throw new Error('Document not found.');
+  }
+
+  const current = docs[index];
+  const workspaces = readWorkspacesFromStorage();
+  const ws = current.workspaceId
+    ? workspaces.find((w) => w.id === current.workspaceId)
+    : undefined;
+  if (!canUserEditDocument(current, requestingUserEmail, ws)) {
+    throw new Error('You have view-only access to this document.');
+  }
+
+  const snapshot: DocumentVersion = {
+    id: generateId('ver'),
+    title: current.title,
+    contentHtml: current.contentHtml,
+    fontFamily: current.fontFamily ?? 'sans',
+    savedAt: new Date().toISOString(),
+    savedBy: requestingUserEmail.toLowerCase(),
+    note: note?.trim() || 'Saved checkpoint',
+  };
+
+  const updated: Document = {
+    ...current,
+    versions: [snapshot, ...(current.versions ?? [])].slice(0, 25),
+    updatedAt: new Date().toISOString(),
+  };
+
+  docs[index] = updated;
+  writeDocumentsToStorage(docs);
+  return updated;
+}
+
+/**
+ * Restores a previous version snapshot. Saves the current state as a safety checkpoint first.
+ */
+export async function restoreDocumentVersion(
+  docId: string,
+  versionId: string,
+  requestingUserEmail: string
+): Promise<Document> {
+  await delay(80);
+  const docs = readDocumentsFromStorage();
+  const index = docs.findIndex((doc) => doc.id === docId);
+  if (index === -1) {
+    throw new Error('Document not found.');
+  }
+
+  const current = docs[index];
+  const workspaces = readWorkspacesFromStorage();
+  const ws = current.workspaceId
+    ? workspaces.find((w) => w.id === current.workspaceId)
+    : undefined;
+  if (!canUserEditDocument(current, requestingUserEmail, ws)) {
+    throw new Error('You have view-only access to this document.');
+  }
+
+  const target = (current.versions ?? []).find((v) => v.id === versionId);
+  if (!target) {
+    throw new Error('Version snapshot not found.');
+  }
+
+  const safetySnapshot: DocumentVersion = {
+    id: generateId('ver'),
+    title: current.title,
+    contentHtml: current.contentHtml,
+    fontFamily: current.fontFamily ?? 'sans',
+    savedAt: new Date().toISOString(),
+    savedBy: requestingUserEmail.toLowerCase(),
+    note: 'Before restore',
+  };
+
+  const updated: Document = {
+    ...current,
+    title: target.title,
+    contentHtml: target.contentHtml,
+    fontFamily: target.fontFamily ?? current.fontFamily ?? 'sans',
+    versions: [safetySnapshot, ...(current.versions ?? [])].slice(0, 25),
     updatedAt: new Date().toISOString(),
   };
 
@@ -675,17 +805,41 @@ export async function revokeShare(
   return updated;
 }
 
-export function isUserInWorkspace(workspace: Workspace | undefined, userEmail: string): boolean {
-  if (!workspace) return false;
+export function getUserWorkspaceRole(
+  workspace: Workspace | undefined,
+  userEmail: string
+): 'owner' | WorkspaceRole | 'none' {
+  if (!workspace) return 'none';
   const normalized = userEmail.toLowerCase();
-  return (
-    workspace.ownerEmail.toLowerCase() === normalized ||
-    workspace.memberEmails.some((m) => m.toLowerCase() === normalized)
-  );
+  if (workspace.ownerEmail.toLowerCase() === normalized) return 'owner';
+  if (!workspace.memberEmails.some((m) => m.toLowerCase() === normalized)) {
+    return 'none';
+  }
+  const roleMap = workspace.memberRoles ?? {};
+  const matchedKey = Object.keys(roleMap).find((k) => k.toLowerCase() === normalized);
+  const role = matchedKey ? roleMap[matchedKey] : undefined;
+  return role === 'admin' || role === 'viewer' ? role : 'editor';
+}
+
+export function isUserInWorkspace(workspace: Workspace | undefined, userEmail: string): boolean {
+  return getUserWorkspaceRole(workspace, userEmail) !== 'none';
+}
+
+export function canManageWorkspace(workspace: Workspace | undefined, userEmail: string): boolean {
+  const role = getUserWorkspaceRole(workspace, userEmail);
+  return role === 'owner' || role === 'admin';
+}
+
+export function canContributeToWorkspace(
+  workspace: Workspace | undefined,
+  userEmail: string
+): boolean {
+  const role = getUserWorkspaceRole(workspace, userEmail);
+  return role === 'owner' || role === 'admin' || role === 'editor';
 }
 
 /**
- * Returns workspaces visible to the user (owner or invited member).
+ * Returns workspaces visible to the user (owner or accepted member).
  */
 export async function getWorkspaces(userEmail?: string): Promise<Workspace[]> {
   await delay(30);
@@ -708,6 +862,10 @@ export async function createWorkspace(input: CreateWorkspaceInput): Promise<Work
         .filter((e) => e && e !== ownerEmail)
     )
   );
+  const pendingMemberRoles: Record<string, WorkspaceRole> = {};
+  for (const email of pendingMemberEmails) {
+    pendingMemberRoles[email] = input.memberRoles?.[email] ?? 'editor';
+  }
 
   const newWorkspace: Workspace = {
     id: generateId('ws'),
@@ -715,7 +873,9 @@ export async function createWorkspace(input: CreateWorkspaceInput): Promise<Work
     description: input.description?.trim() || '',
     ownerEmail,
     memberEmails: [],
+    memberRoles: {},
     pendingMemberEmails,
+    pendingMemberRoles,
     createdAt: now,
     updatedAt: now,
   };
@@ -738,8 +898,8 @@ export async function updateWorkspace(
     throw new Error('Workspace not found.');
   }
   const current = workspaces[index];
-  if (!isUserInWorkspace(current, requestingUserEmail)) {
-    throw new Error('Only workspace members can update this workspace.');
+  if (!canManageWorkspace(current, requestingUserEmail)) {
+    throw new Error('Only workspace owners and admins can rename this workspace.');
   }
 
   const updated: Workspace = {
@@ -756,7 +916,8 @@ export async function updateWorkspace(
 export async function addWorkspaceMember(
   id: string,
   targetEmail: string,
-  requestingUserEmail: string
+  requestingUserEmail: string,
+  role: WorkspaceRole = 'editor'
 ): Promise<Workspace> {
   await delay(60);
   const workspaces = readWorkspacesFromStorage();
@@ -765,8 +926,8 @@ export async function addWorkspaceMember(
     throw new Error('Workspace not found.');
   }
   const current = workspaces[index];
-  if (!isUserInWorkspace(current, requestingUserEmail)) {
-    throw new Error('Only workspace members can invite teammates.');
+  if (!canManageWorkspace(current, requestingUserEmail)) {
+    throw new Error('Only workspace owners and admins can invite teammates.');
   }
 
   const normalized = targetEmail.trim().toLowerCase();
@@ -784,6 +945,50 @@ export async function addWorkspaceMember(
   const updated: Workspace = {
     ...current,
     pendingMemberEmails: [...existingPending, normalized],
+    pendingMemberRoles: {
+      ...(current.pendingMemberRoles ?? {}),
+      [normalized]: role,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  workspaces[index] = updated;
+  writeWorkspacesToStorage(workspaces);
+  return updated;
+}
+
+export async function updateWorkspaceMemberRole(
+  id: string,
+  targetEmail: string,
+  role: WorkspaceRole,
+  requestingUserEmail: string
+): Promise<Workspace> {
+  await delay(60);
+  const workspaces = readWorkspacesFromStorage();
+  const index = workspaces.findIndex((w) => w.id === id);
+  if (index === -1) {
+    throw new Error('Workspace not found.');
+  }
+  const current = workspaces[index];
+  const actorRole = getUserWorkspaceRole(current, requestingUserEmail);
+  if (actorRole !== 'owner' && actorRole !== 'admin') {
+    throw new Error('Only workspace owners and admins can change member roles.');
+  }
+
+  const normalized = targetEmail.trim().toLowerCase();
+  if (normalized === current.ownerEmail.toLowerCase()) {
+    throw new Error('Cannot change the workspace owner role.');
+  }
+  const currentTargetRole = getUserWorkspaceRole(current, normalized);
+  if (actorRole === 'admin' && (role === 'admin' || currentTargetRole === 'admin')) {
+    throw new Error('Only the workspace owner can manage Admin roles.');
+  }
+
+  const updated: Workspace = {
+    ...current,
+    memberRoles: {
+      ...(current.memberRoles ?? {}),
+      [normalized]: role,
+    },
     updatedAt: new Date().toISOString(),
   };
   workspaces[index] = updated;
@@ -810,15 +1015,26 @@ export async function respondToWorkspaceInvite(
   }
 
   const nextPending = pending.filter((m) => m.toLowerCase() !== normalized);
+  const nextPendingRoles = { ...(current.pendingMemberRoles ?? {}) };
+  const assignedRole: WorkspaceRole = nextPendingRoles[normalized] ?? 'editor';
+  delete nextPendingRoles[normalized];
+
   const nextMembers =
     action === 'accept' && !current.memberEmails.some((m) => m.toLowerCase() === normalized)
       ? [...current.memberEmails, normalized]
       : current.memberEmails;
 
+  const nextMemberRoles = { ...(current.memberRoles ?? {}) };
+  if (action === 'accept') {
+    nextMemberRoles[normalized] = assignedRole;
+  }
+
   const updated: Workspace = {
     ...current,
     memberEmails: nextMembers,
+    memberRoles: nextMemberRoles,
     pendingMemberEmails: nextPending,
+    pendingMemberRoles: nextPendingRoles,
     updatedAt: new Date().toISOString(),
   };
   workspaces[index] = updated;
@@ -838,17 +1054,30 @@ export async function removeWorkspaceMember(
     throw new Error('Workspace not found.');
   }
   const current = workspaces[index];
-  if (current.ownerEmail.toLowerCase() !== requestingUserEmail.toLowerCase()) {
-    throw new Error('Only the workspace owner can remove members.');
+  const actorRole = getUserWorkspaceRole(current, requestingUserEmail);
+  if (actorRole !== 'owner' && actorRole !== 'admin') {
+    throw new Error('Only workspace owners and admins can remove members.');
   }
 
   const normalized = targetEmail.trim().toLowerCase();
+  const targetRole = getUserWorkspaceRole(current, normalized);
+  if (actorRole === 'admin' && targetRole === 'admin') {
+    throw new Error('Only the workspace owner can remove another admin.');
+  }
+
+  const nextMemberRoles = { ...(current.memberRoles ?? {}) };
+  delete nextMemberRoles[normalized];
+  const nextPendingRoles = { ...(current.pendingMemberRoles ?? {}) };
+  delete nextPendingRoles[normalized];
+
   const updated: Workspace = {
     ...current,
     memberEmails: current.memberEmails.filter((m) => m.toLowerCase() !== normalized),
+    memberRoles: nextMemberRoles,
     pendingMemberEmails: (current.pendingMemberEmails ?? []).filter(
       (m) => m.toLowerCase() !== normalized
     ),
+    pendingMemberRoles: nextPendingRoles,
     updatedAt: new Date().toISOString(),
   };
   workspaces[index] = updated;
@@ -888,6 +1117,9 @@ export async function getPendingInvites(userEmail: string): Promise<PendingInvit
       (email) => email.toLowerCase() === normalized
     );
     if (isPending) {
+      const roleMap = ws.pendingMemberRoles ?? {};
+      const matchedKey = Object.keys(roleMap).find((k) => k.toLowerCase() === normalized);
+      const role: WorkspaceRole = (matchedKey ? roleMap[matchedKey] : undefined) ?? 'editor';
       invites.push({
         kind: 'workspace',
         id: `ws-invite-${ws.id}`,
@@ -896,6 +1128,7 @@ export async function getPendingInvites(userEmail: string): Promise<PendingInvit
         description: ws.description,
         invitedBy: ws.ownerEmail,
         invitedAt: ws.updatedAt,
+        role,
       });
     }
   }
@@ -936,9 +1169,15 @@ export function getUserDocumentPermission(
     return share.permission === 'view' ? 'view' : 'edit';
   }
 
-  // All files added into a workspace are visible & editable to all workspace members
-  if (doc.workspaceId && workspace && workspace.id === doc.workspaceId && isUserInWorkspace(workspace, normalized)) {
-    return 'edit';
+  // Role-based access for files inside a workspace
+  if (doc.workspaceId && workspace && workspace.id === doc.workspaceId) {
+    const wsRole = getUserWorkspaceRole(workspace, normalized);
+    if (wsRole === 'owner' || wsRole === 'admin' || wsRole === 'editor') {
+      return 'edit';
+    }
+    if (wsRole === 'viewer') {
+      return 'view';
+    }
   }
 
   // Public files are visible (read-only) to any signed-in workspace user

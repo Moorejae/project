@@ -414,7 +414,13 @@ export function DashboardView({
                         <p className="mt-0.5 text-xs text-slate-500">
                           {isDoc
                             ? `Document · ${invite.permission === 'view' ? 'View only' : 'Can edit'}`
-                            : 'Workspace · Members can view, edit, and import files'}{' '}
+                            : `Workspace · ${
+                                invite.role === 'admin'
+                                  ? 'Admin'
+                                  : invite.role === 'viewer'
+                                    ? 'Viewer (read-only)'
+                                    : 'Editor'
+                              }`}{' '}
                           · {formatRelativeTimestamp(invite.invitedAt)}
                         </p>
                       </div>

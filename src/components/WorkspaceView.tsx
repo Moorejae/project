@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  Eye,
   FolderKanban,
   FolderOpen,
   Pencil,
@@ -13,7 +14,12 @@ import {
   X,
 } from 'lucide-react';
 import { Document, DocumentVisibility, User, Workspace } from '../types/document';
-import { getDisplayUser } from '../services/documentService';
+import {
+  canContributeToWorkspace,
+  canManageWorkspace,
+  getDisplayUser,
+  getUserWorkspaceRole,
+} from '../services/documentService';
 import { extractPreviewSnippet } from '../utils/markdown';
 import { AvatarBadge } from './AvatarBadge';
 import { DocumentCard } from './DocumentCard';
@@ -82,6 +88,23 @@ export function WorkspaceView({
     ownerUser,
     ...workspace.memberEmails.map((email) => getDisplayUser(email)),
   ];
+  const activeRole = getUserWorkspaceRole(workspace, activeUser.email);
+  const canManage = canManageWorkspace(workspace, activeUser.email);
+  const canContribute = canContributeToWorkspace(workspace, activeUser.email);
+  const roleLabel =
+    activeRole === 'owner'
+      ? 'Owner'
+      : activeRole === 'admin'
+        ? 'Admin'
+        : activeRole === 'viewer'
+          ? 'Viewer'
+          : 'Editor';
+  const roleBadgeClass =
+    activeRole === 'owner' || activeRole === 'admin'
+      ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+      : activeRole === 'viewer'
+        ? 'border-slate-200 bg-slate-100 text-slate-600'
+        : 'border-emerald-200 bg-emerald-50 text-emerald-700';
 
   const filteredDocs = documents.filter((doc) => {
     const query = searchQuery.trim().toLowerCase();
@@ -142,22 +165,31 @@ export function WorkspaceView({
           </div>
 
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenImport}
-              className="hidden md:inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Upload className="w-4 h-4 text-slate-500" aria-hidden="true" />
-              Import File (.md, .txt)
-            </button>
-            <button
-              type="button"
-              onClick={onCreateDocument}
-              className="hidden md:inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              New Document
-            </button>
+            {canContribute ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenImport}
+                  className="hidden md:inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                  Import File (.md, .txt)
+                </button>
+                <button
+                  type="button"
+                  onClick={onCreateDocument}
+                  className="hidden md:inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  New Document
+                </button>
+              </>
+            ) : (
+              <span className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0">
+                <Eye className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                View only
+              </span>
+            )}
             <div className="hidden md:block h-6 w-px bg-slate-200" aria-hidden="true" />
             <UserSwitcher users={users} activeUser={activeUser} onSelectUser={onSelectUser} />
           </div>
@@ -228,16 +260,23 @@ export function WorkspaceView({
                 <h1 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-slate-900">
                   {workspace.name}
                 </h1>
-                <button
-                  type="button"
-                  onClick={() => setIsEditingName(true)}
-                  aria-label="Rename workspace"
-                  title="Rename workspace"
-                  className="inline-flex items-center gap-1 rounded-md border border-transparent px-2 py-1 text-xs font-medium text-slate-500 hover:border-slate-200 hover:bg-white hover:text-slate-900 transition-colors"
+                <span
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${roleBadgeClass}`}
                 >
-                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Rename</span>
-                </button>
+                  {roleLabel}
+                </span>
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingName(true)}
+                    aria-label="Rename workspace"
+                    title="Rename workspace"
+                    className="inline-flex items-center gap-1 rounded-md border border-transparent px-2 py-1 text-xs font-medium text-slate-500 hover:border-slate-200 hover:bg-white hover:text-slate-900 transition-colors"
+                  >
+                    <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Rename</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -246,9 +285,9 @@ export function WorkspaceView({
             )}
 
             <p className="mt-2 text-xs text-slate-500 tabular-nums">
-              {documents.length} {documents.length === 1 ? 'document' : 'documents'} · Visible and
-              editable by all {memberUsers.length}{' '}
-              {memberUsers.length === 1 ? 'member' : 'members'}
+              {documents.length} {documents.length === 1 ? 'document' : 'documents'} ·{' '}
+              {memberUsers.length} {memberUsers.length === 1 ? 'member' : 'members'} ·{' '}
+              {canContribute ? 'You can edit & add documents' : 'Read-only viewer access'}
             </p>
           </div>
 
@@ -282,24 +321,33 @@ export function WorkspaceView({
         </div>
 
         {/* Mobile Actions */}
-        <div className="mt-5 flex flex-wrap items-center gap-2.5 md:hidden">
-          <button
-            type="button"
-            onClick={onCreateDocument}
-            className="inline-flex flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            New Document
-          </button>
-          <button
-            type="button"
-            onClick={onOpenImport}
-            className="inline-flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-          >
-            <Upload className="w-4 h-4 text-slate-500" aria-hidden="true" />
-            Import (.md, .txt)
-          </button>
-        </div>
+        {canContribute ? (
+          <div className="mt-5 flex flex-wrap items-center gap-2.5 md:hidden">
+            <button
+              type="button"
+              onClick={onCreateDocument}
+              className="inline-flex flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              New Document
+            </button>
+            <button
+              type="button"
+              onClick={onOpenImport}
+              className="inline-flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <Upload className="w-4 h-4 text-slate-500" aria-hidden="true" />
+              Import (.md, .txt)
+            </button>
+          </div>
+        ) : (
+          <div className="mt-4 md:hidden">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600">
+              <Eye className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+              View-only access in this workspace
+            </span>
+          </div>
+        )}
 
         {/* Search & Count */}
         <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -367,7 +415,7 @@ export function WorkspaceView({
                   ? `No documents in "${workspace.name}" match "${searchQuery.trim()}".`
                   : 'Create a new document or import a .md or .txt file directly into this workspace so every member can contribute.'}
               </p>
-              {!searchQuery.trim() && (
+              {!searchQuery.trim() && canContribute && (
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"

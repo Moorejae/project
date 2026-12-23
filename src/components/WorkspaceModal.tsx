@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, FolderKanban, X } from 'lucide-react';
-import { User } from '../types/document';
+import { User, WorkspaceRole } from '../types/document';
 import { AvatarBadge } from './AvatarBadge';
 
 interface WorkspaceModalProps {
@@ -9,7 +9,12 @@ interface WorkspaceModalProps {
   allUsers: User[];
   isCreating?: boolean;
   onClose: () => void;
-  onCreate: (input: { name: string; description: string; memberEmails: string[] }) => Promise<void>;
+  onCreate: (input: {
+    name: string;
+    description: string;
+    memberEmails: string[];
+    memberRoles: Record<string, WorkspaceRole>;
+  }) => Promise<void>;
 }
 
 export function WorkspaceModal({
@@ -23,6 +28,7 @@ export function WorkspaceModal({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [selectedEmails, setSelectedEmails] = useState<string[]>([]);
+  const [selectedRoles, setSelectedRoles] = useState<Record<string, WorkspaceRole>>({});
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -31,6 +37,7 @@ export function WorkspaceModal({
       setName('');
       setDescription('');
       setSelectedEmails([]);
+      setSelectedRoles({});
       setError(null);
       return;
     }
@@ -72,10 +79,15 @@ export function WorkspaceModal({
     }
     setError(null);
     try {
+      const memberRoles: Record<string, WorkspaceRole> = {};
+      for (const email of selectedEmails) {
+        memberRoles[email] = selectedRoles[email] ?? 'editor';
+      }
       await onCreate({
         name: trimmed,
         description: description.trim(),
         memberEmails: selectedEmails,
+        memberRoles,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create workspace.');
@@ -105,7 +117,7 @@ export function WorkspaceModal({
                 Create workspace
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                All documents added here are visible and editable by every member.
+                All documents added here are shared with members based on their assigned role.
               </p>
             </div>
           </div>
@@ -178,34 +190,54 @@ export function WorkspaceModal({
                 </p>
                 <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
                   {invitableUsers.map((user) => {
-                    const checked = selectedEmails.includes(user.email.toLowerCase());
+                    const lowerEmail = user.email.toLowerCase();
+                    const checked = selectedEmails.includes(lowerEmail);
+                    const assignedRole: WorkspaceRole = selectedRoles[lowerEmail] ?? 'editor';
                     return (
-                      <li key={user.email}>
+                      <li
+                        key={user.email}
+                        className="flex items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-slate-50/70 transition-colors"
+                      >
                         <button
                           type="button"
                           onClick={() => toggleMember(user.email)}
                           aria-pressed={checked}
-                          className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors"
+                          className="flex flex-1 items-center gap-2.5 min-w-0 text-left"
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <AvatarBadge user={user} size="sm" />
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium text-slate-900 truncate">
-                                {user.name}
-                              </p>
-                              <p className="text-xs text-slate-500 truncate">{user.email}</p>
-                            </div>
-                          </div>
                           <span
-                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
+                            className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded border transition-colors ${
                               checked
                                 ? 'border-indigo-600 bg-indigo-600 text-white'
                                 : 'border-slate-300 bg-white'
                             }`}
                           >
-                            {checked && <Check className="w-3.5 h-3.5" aria-hidden="true" />}
+                            {checked && <Check className="w-3 h-3" aria-hidden="true" />}
                           </span>
+                          <AvatarBadge user={user} size="sm" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-slate-900 truncate">
+                              {user.name}
+                            </p>
+                            <p className="text-xs text-slate-500 truncate">{user.email}</p>
+                          </div>
                         </button>
+                        {checked && (
+                          <select
+                            aria-label={`Role for ${user.name}`}
+                            value={assignedRole}
+                            onChange={(e) =>
+                              setSelectedRoles((prev) => ({
+                                ...prev,
+                                [lowerEmail]: e.target.value as WorkspaceRole,
+                              }))
+                            }
+                            className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 shrink-0"
+                          >
+                            <option value="admin">Admin</option>
+                            <option value="editor">Editor</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                        )}
                       </li>
                     );
                   })}

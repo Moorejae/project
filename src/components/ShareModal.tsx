@@ -185,8 +185,8 @@ export function ShareModal({
             <div className="flex items-start gap-2.5 rounded-lg border border-indigo-200 bg-indigo-50/60 px-3.5 py-2.5 text-xs text-indigo-800">
               <FolderKanban className="w-4 h-4 shrink-0 text-indigo-600 mt-0.5" aria-hidden="true" />
               <p className="leading-relaxed">
-                Inside <span className="font-semibold">{workspace.name}</span> — all members of this
-                workspace can view and edit this file.
+                Inside <span className="font-semibold">{workspace.name}</span> — access follows each
+                member&apos;s workspace role (Owner, Admin, Editor, or Viewer).
               </p>
             </div>
           )}
