@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   countWords,
   extractPreviewSnippet,
+  formatFileSize,
   formatRelativeTimestamp,
   markdownToSafeHtml,
+  mergeDraftHtml,
   plainTextToSafeHtml,
+  validateAttachmentFile,
   validateDocumentTitle,
   validateImportFile,
   validateShareEmail,
@@ -110,4 +113,44 @@ test('formatRelativeTimestamp returns crisp relative labels', () => {
   assert.equal(formatRelativeTimestamp('2026-12-23T11:45:00Z', now), '15m ago');
   assert.equal(formatRelativeTimestamp('2026-12-23T09:00:00Z', now), '3h ago');
   assert.equal(formatRelativeTimestamp('2026-12-22T10:00:00Z', now), 'Yesterday');
+});
+
+test('validateAttachmentFile accepts supported formats up to 1MB and rejects invalid files', () => {
+  assert.equal(validateAttachmentFile({ name: 'spec.pdf', size: 2048 }).valid, true);
+  assert.equal(validateAttachmentFile({ name: 'diagram.PNG', size: 1024 * 1024 }).valid, true);
+  assert.equal(validateAttachmentFile({ name: 'notes.docx', size: 4096 }).valid, true);
+
+  const exe = validateAttachmentFile({ name: 'setup.exe', size: 1024 });
+  assert.equal(exe.valid, false);
+  assert.match(exe.error || '', /\.exe/i);
+
+  const empty = validateAttachmentFile({ name: 'blank.txt', size: 0 });
+  assert.equal(empty.valid, false);
+  assert.match(empty.error || '', /empty/i);
+
+  const big = validateAttachmentFile({ name: 'large.pdf', size: 1024 * 1024 + 1 });
+  assert.equal(big.valid, false);
+  assert.match(big.error || '', /1MB/i);
+});
+
+test('formatFileSize formats bytes, KB, and MB cleanly', () => {
+  assert.equal(formatFileSize(500), '500 B');
+  assert.equal(formatFileSize(2048), '2 KB');
+  assert.equal(formatFileSize(1536), '1.5 KB');
+  assert.equal(formatFileSize(1024 * 1024), '1 MB');
+});
+
+test('mergeDraftHtml appends cleanly and replaces or fills empty drafts', () => {
+  assert.equal(
+    mergeDraftHtml('<p><br></p>', '<h1>Imported</h1>', 'append'),
+    '<h1>Imported</h1>'
+  );
+  assert.equal(
+    mergeDraftHtml('<p>Existing</p>', '<p>Imported</p>', 'append'),
+    '<p>Existing</p><p><br></p><p>Imported</p>'
+  );
+  assert.equal(
+    mergeDraftHtml('<p>Old</p>', '<p>New</p>', 'replace'),
+    '<p>New</p>'
+  );
 });

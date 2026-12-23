@@ -24,6 +24,10 @@ The **Import File (.md, .txt)** flow supports:
 
 Unsupported file extensions (e.g., `.pdf`, `.exe`, `.docx`) and files exceeding 2 MB are rejected with an inline validation error message.
 
+Inside the editor toolbar, editors can also:
+- **Import into draft** — Load a `.txt` or `.md` file (max 2 MB) directly into the open document by either appending to or replacing the current body content.
+- **Attach** — Upload reference files associated with a document (`.pdf`, `.txt`, `.md`, `.csv`, `.json`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.doc`, `.docx`; max 1 MB per file). Collaborators with edit access can add or remove attachments, and anyone with view access can download them.
+
 ## Demo Workspace Accounts (User Switcher)
 
 No login screen or OAuth setup is required. Use the **Active Workspace User** dropdown in the top-right header to switch between seeded users in one click:

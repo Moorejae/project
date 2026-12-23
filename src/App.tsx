@@ -1,17 +1,36 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Document, DocumentFont, ToastMessage, User } from './types/document';
 import {
+  Document,
+  DocumentFont,
+  DocumentVisibility,
+  SharePermission,
+  ToastMessage,
+  User,
+  Workspace,
+} from './types/document';
+import {
+  addDocumentAttachment,
+  addWorkspaceMember,
   canUserAccessDocument,
   createDocument,
+  createWorkspace,
   deleteDocument,
+  deleteWorkspace,
   getDisplayUser,
   getDocuments,
   getPersistedActiveUserEmail,
   getSeededUsers,
+  getWorkspaces,
+  isUserInWorkspace,
+  removeDocumentAttachment,
+  removeWorkspaceMember,
   revokeShare,
   setPersistedActiveUserEmail,
   shareDocument,
   updateDocument,
+  updateDocumentVisibility,
+  updateSharePermission,
+  updateWorkspace,
 } from './services/documentService';
 import { DashboardView } from './components/DashboardView';
 import { DocumentEditor } from './components/DocumentEditor';
@@ -19,6 +38,9 @@ import { ImportModal } from './components/ImportModal';
 import { ShareModal } from './components/ShareModal';
 import { RenameDocumentModal } from './components/RenameDocumentModal';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
+import { WorkspaceModal } from './components/WorkspaceModal';
+import { WorkspaceMembersModal } from './components/WorkspaceMembersModal';
+import { WorkspaceView } from './components/WorkspaceView';
 import { ToastContainer } from './components/ToastContainer';
 
 export default function App() {
@@ -29,10 +51,18 @@ export default function App() {
   });
 
   const [documents, setDocuments] = useState<Document[]>([]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState(true);
   const [activeDoc, setActiveDoc] = useState<Document | null>(null);
+  const [activeWorkspace, setActiveWorkspace] = useState<Workspace | null>(null);
 
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [isCreateWorkspaceOpen, setIsCreateWorkspaceOpen] = useState(false);
+  const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
+  const [isWorkspaceMembersOpen, setIsWorkspaceMembersOpen] = useState(false);
+  const [pendingDeleteWorkspace, setPendingDeleteWorkspace] = useState<Workspace | null>(null);
+  const [isDeletingWorkspace, setIsDeletingWorkspace] = useState(false);
+
   const [shareTargetDoc, setShareTargetDoc] = useState<Document | null>(null);
   const [pendingRenameDoc, setPendingRenameDoc] = useState<Document | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
@@ -55,14 +85,18 @@ export default function App() {
     [dismissToast]
   );
 
-  const loadDocumentsForUser = useCallback(
+  const loadDataForUser = useCallback(
     async (userEmail: string, showSkeleton = false) => {
       if (showSkeleton) setIsLoadingDocs(true);
       try {
-        const docs = await getDocuments(userEmail);
+        const [docs, wsList] = await Promise.all([
+          getDocuments(userEmail),
+          getWorkspaces(userEmail),
+        ]);
         setDocuments(docs);
+        setWorkspaces(wsList);
       } catch {
-        pushToast('error', 'Failed to load workspace documents.');
+        pushToast('error', 'Failed to load workspace data.');
       } finally {
         setIsLoadingDocs(false);
       }
@@ -71,8 +105,8 @@ export default function App() {
   );
 
   useEffect(() => {
-    void loadDocumentsForUser(activeUser.email, true);
-  }, [activeUser.email, loadDocumentsForUser]);
+    void loadDataForUser(activeUser.email, true);
+  }, [activeUser.email, loadDataForUser]);
 
   const handleSelectUser = useCallback(
     (nextUser: User) => {
@@ -80,48 +114,82 @@ export default function App() {
       setActiveUser(nextUser);
       setPersistedActiveUserEmail(nextUser.email);
 
-      if (activeDoc && !canUserAccessDocument(activeDoc, nextUser.email)) {
-        setActiveDoc(null);
-        setShareTargetDoc(null);
+      let lostWorkspaceAccess = false;
+      if (activeWorkspace && !isUserInWorkspace(activeWorkspace, nextUser.email)) {
+        setActiveWorkspace(null);
+        setIsWorkspaceMembersOpen(false);
+        lostWorkspaceAccess = true;
+      }
+
+      if (activeDoc) {
+        const docWorkspace = activeDoc.workspaceId
+          ? workspaces.find((w) => w.id === activeDoc.workspaceId)
+          : undefined;
+        if (!canUserAccessDocument(activeDoc, nextUser.email, docWorkspace)) {
+          setActiveDoc(null);
+          setShareTargetDoc(null);
+          pushToast(
+            'info',
+            `Switched to ${nextUser.name}. You don't have access to the previous document.`
+          );
+          return;
+        }
+      }
+
+      if (lostWorkspaceAccess) {
         pushToast(
           'info',
-          `Switched to ${nextUser.name}. You don't have access to the previous document.`
+          `Switched to ${nextUser.name}. You are not a member of the previous workspace.`
         );
       } else {
         pushToast('info', `Switched workspace user to ${nextUser.name}.`);
       }
     },
-    [activeUser.email, activeDoc, pushToast]
+    [activeUser.email, activeDoc, activeWorkspace, workspaces, pushToast]
   );
 
-  const handleCreateDocument = useCallback(async () => {
-    try {
-      const newDoc = await createDocument({
-        title: 'Untitled Document',
-        contentHtml: '<p><br></p>',
-        ownerEmail: activeUser.email,
-      });
-      setDocuments((prev) => [newDoc, ...prev]);
-      setActiveDoc(newDoc);
-      pushToast('success', 'New document created.');
-    } catch {
-      pushToast('error', 'Could not create document.');
-    }
-  }, [activeUser.email, pushToast]);
+  const handleCreateDocument = useCallback(
+    async (workspaceId?: string | null) => {
+      try {
+        const newDoc = await createDocument({
+          title: 'Untitled Document',
+          contentHtml: '<p><br></p>',
+          ownerEmail: activeUser.email,
+          workspaceId: workspaceId ?? null,
+        });
+        setDocuments((prev) => [newDoc, ...prev]);
+        setActiveDoc(newDoc);
+        pushToast(
+          'success',
+          workspaceId ? 'New workspace document created.' : 'New document created.'
+        );
+      } catch {
+        pushToast('error', 'Could not create document.');
+      }
+    },
+    [activeUser.email, pushToast]
+  );
 
   const handleImportFile = useCallback(
     async (payload: { title: string; contentHtml: string; fileName: string }) => {
+      const targetWorkspaceId = activeWorkspace ? activeWorkspace.id : null;
       const imported = await createDocument({
         title: payload.title,
         contentHtml: payload.contentHtml,
         ownerEmail: activeUser.email,
+        workspaceId: targetWorkspaceId,
       });
       setDocuments((prev) => [imported, ...prev]);
       setIsImportOpen(false);
       setActiveDoc(imported);
-      pushToast('success', `Imported "${payload.fileName}".`);
+      pushToast(
+        'success',
+        activeWorkspace
+          ? `Imported "${payload.fileName}" into ${activeWorkspace.name}.`
+          : `Imported "${payload.fileName}".`
+      );
     },
-    [activeUser.email, pushToast]
+    [activeUser.email, activeWorkspace, pushToast]
   );
 
   const handleSaveActiveDocument = useCallback(
@@ -133,7 +201,7 @@ export default function App() {
       if (!activeDoc) {
         throw new Error('No active document.');
       }
-      const updated = await updateDocument(activeDoc.id, updates);
+      const updated = await updateDocument(activeDoc.id, updates, activeUser.email);
       setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
       setDocuments((prev) => {
         const next = prev.map((doc) => (doc.id === updated.id ? updated : doc));
@@ -141,18 +209,110 @@ export default function App() {
       });
       return updated;
     },
-    [activeDoc]
+    [activeDoc, activeUser.email]
+  );
+
+  const handleAttachFile = useCallback(
+    async (payload: {
+      name: string;
+      mimeType: string;
+      size: number;
+      dataUrl: string;
+    }): Promise<Document> => {
+      if (!activeDoc) {
+        throw new Error('No active document.');
+      }
+      const updated = await addDocumentAttachment(activeDoc.id, payload, activeUser.email);
+      setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
+      setDocuments((prev) => {
+        const next = prev.map((doc) => (doc.id === updated.id ? updated : doc));
+        return next.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      });
+      pushToast('success', `Attached "${payload.name}".`);
+      return updated;
+    },
+    [activeDoc, activeUser.email, pushToast]
+  );
+
+  const handleRemoveAttachment = useCallback(
+    async (attachmentId: string): Promise<Document> => {
+      if (!activeDoc) {
+        throw new Error('No active document.');
+      }
+      const removed = activeDoc.attachments?.find((a) => a.id === attachmentId);
+      const updated = await removeDocumentAttachment(activeDoc.id, attachmentId, activeUser.email);
+      setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
+      setDocuments((prev) => {
+        const next = prev.map((doc) => (doc.id === updated.id ? updated : doc));
+        return next.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      });
+      pushToast('info', removed ? `Removed "${removed.name}".` : 'Attachment removed.');
+      return updated;
+    },
+    [activeDoc, activeUser.email, pushToast]
+  );
+
+  const handleUpdateVisibility = useCallback(
+    async (doc: Document, visibility: DocumentVisibility) => {
+      try {
+        const updated = await updateDocumentVisibility(doc.id, visibility, activeUser.email);
+        setDocuments((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+        setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
+        setShareTargetDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
+        pushToast(
+          'success',
+          visibility === 'public'
+            ? `"${updated.title}" is now public.`
+            : `"${updated.title}" is now private.`
+        );
+      } catch (err) {
+        pushToast(
+          'error',
+          err instanceof Error ? err.message : 'Unable to change document visibility.'
+        );
+      }
+    },
+    [activeUser.email, pushToast]
   );
 
   const handleGrantShare = useCallback(
-    async (targetEmail: string) => {
+    async (targetEmail: string, permission: SharePermission) => {
       if (!shareTargetDoc) return;
-      const updated = await shareDocument(shareTargetDoc.id, targetEmail, activeUser.email);
+      const updated = await shareDocument(
+        shareTargetDoc.id,
+        targetEmail,
+        activeUser.email,
+        permission
+      );
       setShareTargetDoc(updated);
       setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
       setDocuments((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
       const targetUser = getDisplayUser(targetEmail);
-      pushToast('success', `Shared with ${targetUser.name}.`);
+      pushToast(
+        'success',
+        `Shared with ${targetUser.name} (${permission === 'view' ? 'view only' : 'can edit'}).`
+      );
+    },
+    [shareTargetDoc, activeUser.email, pushToast]
+  );
+
+  const handleUpdateSharePermission = useCallback(
+    async (targetEmail: string, permission: SharePermission) => {
+      if (!shareTargetDoc) return;
+      const updated = await updateSharePermission(
+        shareTargetDoc.id,
+        targetEmail,
+        activeUser.email,
+        permission
+      );
+      setShareTargetDoc(updated);
+      setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
+      setDocuments((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      const targetUser = getDisplayUser(targetEmail);
+      pushToast(
+        'success',
+        `Updated ${targetUser.name}'s access to ${permission === 'view' ? 'view only' : 'can edit'}.`
+      );
     },
     [shareTargetDoc, activeUser.email, pushToast]
   );
@@ -175,7 +335,11 @@ export default function App() {
       if (!pendingRenameDoc) return;
       setIsRenaming(true);
       try {
-        const updated = await updateDocument(pendingRenameDoc.id, { title: newTitle });
+        const updated = await updateDocument(
+          pendingRenameDoc.id,
+          { title: newTitle },
+          activeUser.email
+        );
         setDocuments((prev) => {
           const next = prev.map((doc) => (doc.id === updated.id ? updated : doc));
           return next.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
@@ -193,7 +357,7 @@ export default function App() {
         setIsRenaming(false);
       }
     },
-    [pendingRenameDoc, pushToast]
+    [pendingRenameDoc, activeUser.email, pushToast]
   );
 
   const handleConfirmDelete = useCallback(async () => {
@@ -220,54 +384,209 @@ export default function App() {
     }
   }, [pendingDeleteDoc, activeUser.email, activeDoc, shareTargetDoc, pushToast]);
 
-  const handleBackToDashboard = useCallback(() => {
+  // Workspace CRUD handlers
+  const handleCreateWorkspace = useCallback(
+    async (input: { name: string; description: string; memberEmails: string[] }) => {
+      setIsCreatingWorkspace(true);
+      try {
+        const ws = await createWorkspace({
+          name: input.name,
+          description: input.description,
+          ownerEmail: activeUser.email,
+          memberEmails: input.memberEmails,
+        });
+        setWorkspaces((prev) => [ws, ...prev]);
+        setIsCreateWorkspaceOpen(false);
+        setActiveWorkspace(ws);
+        pushToast('success', `Created workspace "${ws.name}".`);
+      } finally {
+        setIsCreatingWorkspace(false);
+      }
+    },
+    [activeUser.email, pushToast]
+  );
+
+  const handleUpdateWorkspaceName = useCallback(
+    async (name: string) => {
+      if (!activeWorkspace) return;
+      const updated = await updateWorkspace(activeWorkspace.id, { name }, activeUser.email);
+      setActiveWorkspace(updated);
+      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      pushToast('success', `Workspace renamed to "${updated.name}".`);
+    },
+    [activeWorkspace, activeUser.email, pushToast]
+  );
+
+  const handleAddWorkspaceMember = useCallback(
+    async (email: string) => {
+      if (!activeWorkspace) return;
+      const updated = await addWorkspaceMember(activeWorkspace.id, email, activeUser.email);
+      setActiveWorkspace(updated);
+      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      const invitedUser = getDisplayUser(email);
+      pushToast('success', `Added ${invitedUser.name} to ${updated.name}.`);
+    },
+    [activeWorkspace, activeUser.email, pushToast]
+  );
+
+  const handleRemoveWorkspaceMember = useCallback(
+    async (email: string) => {
+      if (!activeWorkspace) return;
+      const updated = await removeWorkspaceMember(activeWorkspace.id, email, activeUser.email);
+      setActiveWorkspace(updated);
+      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      const removedUser = getDisplayUser(email);
+      pushToast('info', `Removed ${removedUser.name} from ${updated.name}.`);
+    },
+    [activeWorkspace, activeUser.email, pushToast]
+  );
+
+  const handleConfirmDeleteWorkspace = useCallback(async () => {
+    if (!pendingDeleteWorkspace) return;
+    setIsDeletingWorkspace(true);
+    try {
+      await deleteWorkspace(pendingDeleteWorkspace.id, activeUser.email);
+      setWorkspaces((prev) => prev.filter((w) => w.id !== pendingDeleteWorkspace.id));
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.workspaceId === pendingDeleteWorkspace.id ? { ...d, workspaceId: null } : d
+        )
+      );
+      if (activeWorkspace?.id === pendingDeleteWorkspace.id) {
+        setActiveWorkspace(null);
+      }
+      pushToast('success', `Deleted workspace "${pendingDeleteWorkspace.name}".`);
+      setPendingDeleteWorkspace(null);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Unable to delete workspace.'
+      );
+    } finally {
+      setIsDeletingWorkspace(false);
+    }
+  }, [pendingDeleteWorkspace, activeUser.email, activeWorkspace, pushToast]);
+
+  const handleBackFromEditor = useCallback(() => {
     setActiveDoc(null);
     setShareTargetDoc(null);
-    void loadDocumentsForUser(activeUser.email, false);
-  }, [activeUser.email, loadDocumentsForUser]);
+    void loadDataForUser(activeUser.email, false);
+  }, [activeUser.email, loadDataForUser]);
+
+  const handleBackFromWorkspace = useCallback(() => {
+    setActiveWorkspace(null);
+    setIsWorkspaceMembersOpen(false);
+    void loadDataForUser(activeUser.email, false);
+  }, [activeUser.email, loadDataForUser]);
+
+  const activeDocWorkspace = activeDoc?.workspaceId
+    ? workspaces.find((w) => w.id === activeDoc.workspaceId)
+    : undefined;
+
+  const shareTargetWorkspace = shareTargetDoc?.workspaceId
+    ? workspaces.find((w) => w.id === shareTargetDoc.workspaceId)
+    : undefined;
+
+  const activeWorkspaceDocs = activeWorkspace
+    ? documents.filter((d) => d.workspaceId === activeWorkspace.id)
+    : [];
 
   return (
     <>
       {activeDoc ? (
         <DocumentEditor
           document={activeDoc}
+          workspace={activeDocWorkspace}
+          backLabel={activeWorkspace ? activeWorkspace.name : 'Dashboard'}
           activeUser={activeUser}
           users={users}
           onSelectUser={handleSelectUser}
-          onBack={handleBackToDashboard}
+          onBack={handleBackFromEditor}
           onSaveDocument={handleSaveActiveDocument}
+          onAttachFile={handleAttachFile}
+          onRemoveAttachment={handleRemoveAttachment}
+          onNotify={pushToast}
           onOpenShare={() => setShareTargetDoc(activeDoc)}
+        />
+      ) : activeWorkspace ? (
+        <WorkspaceView
+          workspace={activeWorkspace}
+          documents={activeWorkspaceDocs}
+          activeUser={activeUser}
+          users={users}
+          onSelectUser={handleSelectUser}
+          onBack={handleBackFromWorkspace}
+          onUpdateWorkspaceName={handleUpdateWorkspaceName}
+          onOpenMembers={() => setIsWorkspaceMembersOpen(true)}
+          onCreateDocument={() => void handleCreateDocument(activeWorkspace.id)}
+          onOpenImport={() => setIsImportOpen(true)}
+          onOpenDocument={(doc) => setActiveDoc(doc)}
+          onRenameDocument={(doc) => setPendingRenameDoc(doc)}
+          onShareDocument={(doc) => setShareTargetDoc(doc)}
+          onUpdateVisibility={(doc, visibility) => void handleUpdateVisibility(doc, visibility)}
+          onDeleteDocument={(doc) => setPendingDeleteDoc(doc)}
         />
       ) : (
         <DashboardView
           activeUser={activeUser}
           users={users}
           documents={documents}
+          workspaces={workspaces}
           isLoading={isLoadingDocs}
           onSelectUser={handleSelectUser}
-          onCreateDocument={() => void handleCreateDocument()}
+          onCreateDocument={() => void handleCreateDocument(null)}
           onOpenImport={() => setIsImportOpen(true)}
           onOpenDocument={(doc) => setActiveDoc(doc)}
           onRenameDocument={(doc) => setPendingRenameDoc(doc)}
           onShareDocument={(doc) => setShareTargetDoc(doc)}
+          onUpdateVisibility={(doc, visibility) => void handleUpdateVisibility(doc, visibility)}
           onDeleteDocument={(doc) => setPendingDeleteDoc(doc)}
+          onCreateWorkspace={() => setIsCreateWorkspaceOpen(true)}
+          onOpenWorkspace={(ws) => setActiveWorkspace(ws)}
         />
       )}
 
       <ImportModal
         isOpen={isImportOpen}
+        targetWorkspaceName={activeWorkspace?.name}
         onClose={() => setIsImportOpen(false)}
         onImport={handleImportFile}
       />
+
+      <WorkspaceModal
+        isOpen={isCreateWorkspaceOpen}
+        activeUser={activeUser}
+        allUsers={users}
+        isCreating={isCreatingWorkspace}
+        onClose={() => {
+          if (!isCreatingWorkspace) setIsCreateWorkspaceOpen(false);
+        }}
+        onCreate={handleCreateWorkspace}
+      />
+
+      {activeWorkspace && (
+        <WorkspaceMembersModal
+          isOpen={isWorkspaceMembersOpen}
+          workspace={activeWorkspace}
+          activeUser={activeUser}
+          allUsers={users}
+          onClose={() => setIsWorkspaceMembersOpen(false)}
+          onAddMember={handleAddWorkspaceMember}
+          onRemoveMember={handleRemoveWorkspaceMember}
+          onRequestDeleteWorkspace={() => setPendingDeleteWorkspace(activeWorkspace)}
+        />
+      )}
 
       {shareTargetDoc && (
         <ShareModal
           isOpen={Boolean(shareTargetDoc)}
           document={shareTargetDoc}
+          workspace={shareTargetWorkspace}
           activeUser={activeUser}
           allUsers={users}
           onClose={() => setShareTargetDoc(null)}
           onGrantShare={handleGrantShare}
+          onUpdateSharePermission={handleUpdateSharePermission}
           onRevokeShare={handleRevokeShare}
           onRequestDelete={() => setPendingDeleteDoc(shareTargetDoc)}
         />
@@ -291,6 +610,23 @@ export default function App() {
           if (!isDeleting) setPendingDeleteDoc(null);
         }}
         onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <DeleteConfirmModal
+        isOpen={Boolean(pendingDeleteWorkspace)}
+        documentTitle={pendingDeleteWorkspace?.name || ''}
+        title="Delete workspace?"
+        description={
+          pendingDeleteWorkspace
+            ? `"${pendingDeleteWorkspace.name}" will be removed. Documents inside this workspace will NOT be deleted — they will stay in their owners' personal document lists.`
+            : undefined
+        }
+        confirmLabel="Delete workspace"
+        isDeleting={isDeletingWorkspace}
+        onCancel={() => {
+          if (!isDeletingWorkspace) setPendingDeleteWorkspace(null);
+        }}
+        onConfirm={() => void handleConfirmDeleteWorkspace()}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

@@ -4,6 +4,9 @@ import { Trash2, X } from 'lucide-react';
 interface DeleteConfirmModalProps {
   isOpen: boolean;
   documentTitle: string;
+  title?: string;
+  description?: string;
+  confirmLabel?: string;
   isDeleting?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -12,6 +15,9 @@ interface DeleteConfirmModalProps {
 export function DeleteConfirmModal({
   isOpen,
   documentTitle,
+  title = 'Delete document?',
+  description,
+  confirmLabel = 'Delete document',
   isDeleting = false,
   onCancel,
   onConfirm,
@@ -46,7 +52,7 @@ export function DeleteConfirmModal({
               <Trash2 className="w-4 h-4" />
             </div>
             <h2 id="delete-doc-title" className="text-base font-semibold text-slate-900">
-              Delete document?
+              {title}
             </h2>
           </div>
           <button
@@ -62,8 +68,15 @@ export function DeleteConfirmModal({
 
         <div className="px-6 pb-5">
           <p className="text-sm text-slate-600 leading-relaxed">
-            <span className="font-medium text-slate-900">&ldquo;{documentTitle}&rdquo;</span> will
-            be permanently removed for you and all collaborators. This action cannot be undone.
+            {description ? (
+              description
+            ) : (
+              <>
+                <span className="font-medium text-slate-900">&ldquo;{documentTitle}&rdquo;</span>{' '}
+                will be permanently removed for you and all collaborators. This action cannot be
+                undone.
+              </>
+            )}
           </p>
         </div>
 
@@ -82,7 +95,7 @@ export function DeleteConfirmModal({
             disabled={isDeleting}
             className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 transition-colors disabled:opacity-60 whitespace-nowrap"
           >
-            {isDeleting ? 'Deleting...' : 'Delete document'}
+            {isDeleting ? 'Deleting...' : confirmLabel}
           </button>
         </div>
       </div>

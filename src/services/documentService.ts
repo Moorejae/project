@@ -1,13 +1,20 @@
 import {
   CreateDocumentInput,
+  CreateWorkspaceInput,
   Document,
+  DocumentAttachment,
   DocumentShare,
+  DocumentVisibility,
+  SharePermission,
   UpdateDocumentInput,
+  UpdateWorkspaceInput,
   User,
+  Workspace,
 } from '../types/document';
 
+const STORAGE_KEY = 'ajaia_docs_records_v1';
+const WORKSPACES_KEY = 'ajaia_docs_workspaces_v1';
 const ACTIVE_USER_KEY = 'ajaia_docs_active_user_v1';
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
 
 export const SEEDED_USERS: User[] = [
   {
@@ -33,45 +40,206 @@ export const SEEDED_USERS: User[] = [
   },
 ];
 
-let activeUserEmail: string | null = null;
-
-function getActiveUserEmail(): string {
-  if (activeUserEmail) return activeUserEmail;
-  try {
-    const saved = window.localStorage.getItem(ACTIVE_USER_KEY);
-    if (saved && SEEDED_USERS.some((u) => u.email === saved)) {
-      activeUserEmail = saved;
-      return saved;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  activeUserEmail = SEEDED_USERS[0].email;
-  return activeUserEmail;
+function createSeedWorkspaces(): Workspace[] {
+  const now = Date.now();
+  const fourDaysAgo = new Date(now - 96 * 60 * 60 * 1000).toISOString();
+  const sixHoursAgo = new Date(now - 6 * 60 * 60 * 1000).toISOString();
+  return [
+    {
+      id: 'ws-product-engineering',
+      name: 'Product & Engineering',
+      description: 'Shared specs, architecture notes, and release plans visible to the whole team.',
+      ownerEmail: 'alice@ajaia.test',
+      memberEmails: ['bob@ajaia.test'],
+      createdAt: fourDaysAgo,
+      updatedAt: sixHoursAgo,
+    },
+  ];
 }
 
-async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers: Record<string, string> = {
-    'X-User-Email': getActiveUserEmail(),
-    ...(init.headers as Record<string, string> | undefined),
-  };
-  if (init.body && !(init.body instanceof Blob) && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json';
+function createSeedDocuments(): Document[] {
+  const now = Date.now();
+  const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+  const sixHoursAgo = new Date(now - 6 * 60 * 60 * 1000).toISOString();
+  const oneDayAgo = new Date(now - 26 * 60 * 60 * 1000).toISOString();
+  const threeDaysAgo = new Date(now - 72 * 60 * 60 * 1000).toISOString();
+  const fiveDaysAgo = new Date(now - 120 * 60 * 60 * 1000).toISOString();
+
+  return [
+    {
+      id: 'doc-q1-product-brief',
+      title: 'Q1 Collaborative Workspace Roadmap',
+      visibility: 'private',
+      ownerEmail: 'alice@ajaia.test',
+      shares: [
+        {
+          email: 'bob@ajaia.test',
+          permission: 'edit',
+          grantedAt: oneDayAgo,
+          grantedBy: 'alice@ajaia.test',
+        },
+      ],
+      createdAt: fiveDaysAgo,
+      updatedAt: twoHoursAgo,
+      contentHtml: [
+        '<h1>Q1 Collaborative Workspace Roadmap</h1>',
+        '<p>This brief outlines the core product milestones for <strong>Ajaia Docs</strong> this quarter. Our focus remains on speed, predictable autosave, and effortless team sharing.</p>',
+        '<h2>Core Priorities</h2>',
+        '<ul>',
+        '<li><strong>Instant document creation:</strong> Start writing in under a second with zero setup friction.</li>',
+        '<li><strong>Reliable formatting toolbar:</strong> Clean headings, emphasis styles, and structured lists that behave consistently.</li>',
+        '<li><strong>Markdown &amp; plain text import:</strong> Bring existing notes directly into the workspace with format validation.</li>',
+        '</ul>',
+        '<h2>Review Cadence</h2>',
+        '<ol>',
+        '<li>Engineering design review every Tuesday morning.</li>',
+        '<li>Shared stakeholder walkthrough with <em>Bob Rivera</em> and <em>Charlie Kim</em> on Thursdays.</li>',
+        '<li>Weekly polish pass focusing on keyboard accessibility and mobile responsiveness.</li>',
+        '</ol>',
+      ].join(''),
+    },
+    {
+      id: 'doc-launch-checklist',
+      title: 'Editorial Style Guide & Launch Notes',
+      visibility: 'private',
+      ownerEmail: 'alice@ajaia.test',
+      shares: [],
+      createdAt: threeDaysAgo,
+      updatedAt: oneDayAgo,
+      contentHtml: [
+        '<h1>Editorial Style Guide</h1>',
+        '<p>A lightweight writing reference to keep internal product memos, release notes, and technical specifications crisp and easy to scan.</p>',
+        '<h2>Voice and Tone</h2>',
+        '<ul>',
+        '<li>Write in <strong>short, direct sentences</strong> that respect the reader&rsquo;s time.</li>',
+        '<li>Prefer concrete verbs over vague filler phrases.</li>',
+        '<li>Use <em>sentence case</em> for headings and interface controls.</li>',
+        '</ul>',
+        '<h2>Pre-Publish Checklist</h2>',
+        '<ol>',
+        '<li>Confirm the document title clearly reflects the main topic.</li>',
+        '<li>Verify shared permissions before circulating the link to collaborators.</li>',
+        '<li>Double-check that key action items and owners are clearly listed.</li>',
+        '</ol>',
+      ].join(''),
+    },
+    {
+      id: 'doc-ws-architecture-notes',
+      title: 'Shared Team Onboarding Checklist',
+      visibility: 'private',
+      workspaceId: 'ws-product-engineering',
+      ownerEmail: 'alice@ajaia.test',
+      shares: [],
+      createdAt: threeDaysAgo,
+      updatedAt: sixHoursAgo,
+      contentHtml: [
+        '<h1>Shared Team Onboarding Checklist</h1>',
+        '<p>Every member of the <strong>Product &amp; Engineering</strong> workspace can view, edit, and import documents directly into this directory.</p>',
+        '<h2>First Week Goals</h2>',
+        '<ul>',
+        '<li>Review the latest product specs and quarterly roadmap notes.</li>',
+        '<li>Add your technical design drafts directly into this workspace.</li>',
+        '<li>Invite additional teammates when kicking off a new initiative.</li>',
+        '</ul>',
+      ].join(''),
+    },
+  ];
+}
+
+function isStorageAvailable(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+  } catch {
+    return false;
+  }
+}
+
+function readDocumentsFromStorage(): Document[] {
+  if (!isStorageAvailable()) {
+    return createSeedDocuments();
   }
 
-  const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
-  if (!response.ok) {
-    let message = `Request failed with status ${response.status}.`;
-    try {
-      const body = (await response.json()) as { error?: string };
-      if (body?.error) message = body.error;
-    } catch {
-      // keep default message
-    }
-    throw new Error(message);
+  const raw = window.localStorage.getItem(STORAGE_KEY);
+  if (!raw) {
+    const seeded = createSeedDocuments();
+    writeDocumentsToStorage(seeded);
+    return seeded;
   }
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      const seeded = createSeedDocuments();
+      writeDocumentsToStorage(seeded);
+      return seeded;
+    }
+    return parsed as Document[];
+  } catch {
+    const seeded = createSeedDocuments();
+    writeDocumentsToStorage(seeded);
+    return seeded;
+  }
+}
+
+function writeDocumentsToStorage(docs: Document[]): void {
+  if (!isStorageAvailable()) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(docs));
+  } catch (err) {
+    if (
+      err instanceof DOMException &&
+      (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED')
+    ) {
+      throw new Error(
+        'Browser storage is full. Try removing an existing attachment before adding a new one.'
+      );
+    }
+    throw err;
+  }
+}
+
+function readWorkspacesFromStorage(): Workspace[] {
+  if (!isStorageAvailable()) {
+    return createSeedWorkspaces();
+  }
+
+  const raw = window.localStorage.getItem(WORKSPACES_KEY);
+  if (!raw) {
+    const seeded = createSeedWorkspaces();
+    writeWorkspacesToStorage(seeded);
+    return seeded;
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      const seeded = createSeedWorkspaces();
+      writeWorkspacesToStorage(seeded);
+      return seeded;
+    }
+    return parsed as Workspace[];
+  } catch {
+    const seeded = createSeedWorkspaces();
+    writeWorkspacesToStorage(seeded);
+    return seeded;
+  }
+}
+
+function writeWorkspacesToStorage(workspaces: Workspace[]): void {
+  if (!isStorageAvailable()) return;
+  window.localStorage.setItem(WORKSPACES_KEY, JSON.stringify(workspaces));
+}
+
+function generateId(prefix = 'doc'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+// Simulate minimal async latency so saving states feel natural and match REST API behavior
+function delay(ms = 80): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function getSeededUsers(): User[] {
@@ -107,96 +275,551 @@ export function getDisplayUser(email: string): User {
 }
 
 export function getPersistedActiveUserEmail(): string {
-  return getActiveUserEmail();
+  if (!isStorageAvailable()) return SEEDED_USERS[0].email;
+  const saved = window.localStorage.getItem(ACTIVE_USER_KEY);
+  if (saved && SEEDED_USERS.some((u) => u.email === saved)) {
+    return saved;
+  }
+  return SEEDED_USERS[0].email;
 }
 
 export function setPersistedActiveUserEmail(email: string): void {
-  activeUserEmail = email;
-  try {
-    window.localStorage.setItem(ACTIVE_USER_KEY, email);
-  } catch {
-    // ignore storage errors
-  }
+  if (!isStorageAvailable()) return;
+  window.localStorage.setItem(ACTIVE_USER_KEY, email);
 }
 
+/**
+ * Retrieves all documents accessible to the given user (owned, shared with them,
+ * public documents, or documents inside workspaces they belong to), sorted by most recently updated first.
+ */
 export async function getDocuments(userEmail?: string): Promise<Document[]> {
-  if (userEmail) {
-    activeUserEmail = userEmail;
-  }
-  const { documents } = await api<{ documents: Document[] }>('/api/documents');
-  return documents;
-}
+  await delay(40);
+  const docs = readDocumentsFromStorage();
+  const workspaces = readWorkspacesFromStorage();
+  const sorted = [...docs].sort(
+    (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+  );
+  if (!userEmail) return sorted;
 
-export async function getDocumentById(id: string): Promise<Document | null> {
-  try {
-    const { document } = await api<{ document: Document }>(`/api/documents/${id}`);
-    return document;
-  } catch {
-    return null;
-  }
-}
-
-export async function createDocument(input: CreateDocumentInput): Promise<Document> {
-  if (input.ownerEmail) {
-    activeUserEmail = input.ownerEmail.toLowerCase();
-  }
-  const { document } = await api<{ document: Document }>('/api/documents', {
-    method: 'POST',
-    body: JSON.stringify({
-      title: input.title,
-      contentHtml: input.contentHtml,
-      fontFamily: input.fontFamily,
-    }),
+  return sorted.filter((doc) => {
+    const ws = doc.workspaceId ? workspaces.find((w) => w.id === doc.workspaceId) : undefined;
+    return canUserAccessDocument(doc, userEmail, ws);
   });
-  return document;
 }
 
+/**
+ * Retrieves a single document by ID.
+ */
+export async function getDocumentById(id: string): Promise<Document | null> {
+  await delay(30);
+  const docs = readDocumentsFromStorage();
+  return docs.find((doc) => doc.id === id) ?? null;
+}
+
+/**
+ * Creates a new document owned by the specified user.
+ */
+export async function createDocument(input: CreateDocumentInput): Promise<Document> {
+  await delay(80);
+  const now = new Date().toISOString();
+  const newDoc: Document = {
+    id: generateId('doc'),
+    title: input.title.trim() || 'Untitled Document',
+    contentHtml: input.contentHtml ?? '<p><br></p>',
+    fontFamily: input.fontFamily ?? 'sans',
+    visibility: input.visibility ?? 'private',
+    workspaceId: input.workspaceId ?? null,
+    attachments: input.attachments ?? [],
+    ownerEmail: input.ownerEmail.toLowerCase(),
+    shares: input.shares ?? [],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const docs = readDocumentsFromStorage();
+  docs.unshift(newDoc);
+  writeDocumentsToStorage(docs);
+  return newDoc;
+}
+
+/**
+ * Updates an existing document's title, contentHtml, fontFamily, visibility, and/or workspaceId.
+ */
 export async function updateDocument(
   id: string,
-  updates: UpdateDocumentInput
+  updates: UpdateDocumentInput,
+  requestingUserEmail?: string
 ): Promise<Document> {
-  const { document } = await api<{ document: Document }>(`/api/documents/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify(updates),
-  });
-  return document;
+  await delay(100);
+  const docs = readDocumentsFromStorage();
+  const index = docs.findIndex((doc) => doc.id === id);
+  if (index === -1) {
+    throw new Error('Document not found.');
+  }
+
+  const current = docs[index];
+  const workspaces = readWorkspacesFromStorage();
+  const ws = current.workspaceId
+    ? workspaces.find((w) => w.id === current.workspaceId)
+    : undefined;
+
+  if (requestingUserEmail && !canUserEditDocument(current, requestingUserEmail, ws)) {
+    throw new Error('You have view-only access to this document.');
+  }
+
+  if (
+    updates.visibility !== undefined &&
+    requestingUserEmail &&
+    current.ownerEmail.toLowerCase() !== requestingUserEmail.toLowerCase()
+  ) {
+    throw new Error('Only the document owner can change visibility.');
+  }
+
+  const updated: Document = {
+    ...current,
+    ...(updates.title !== undefined ? { title: updates.title.trim() } : {}),
+    ...(updates.contentHtml !== undefined ? { contentHtml: updates.contentHtml } : {}),
+    ...(updates.fontFamily !== undefined ? { fontFamily: updates.fontFamily } : {}),
+    ...(updates.visibility !== undefined ? { visibility: updates.visibility } : {}),
+    ...(updates.workspaceId !== undefined ? { workspaceId: updates.workspaceId } : {}),
+    ...(updates.attachments !== undefined ? { attachments: updates.attachments } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+
+  docs[index] = updated;
+  writeDocumentsToStorage(docs);
+  return updated;
 }
 
+/**
+ * Adds a file attachment associated with a document. Requires edit permission.
+ */
+export async function addDocumentAttachment(
+  docId: string,
+  attachment: Omit<DocumentAttachment, 'id' | 'uploadedAt' | 'uploadedBy'>,
+  requestingUserEmail: string
+): Promise<Document> {
+  await delay(80);
+  const docs = readDocumentsFromStorage();
+  const index = docs.findIndex((doc) => doc.id === docId);
+  if (index === -1) {
+    throw new Error('Document not found.');
+  }
+
+  const current = docs[index];
+  const workspaces = readWorkspacesFromStorage();
+  const ws = current.workspaceId
+    ? workspaces.find((w) => w.id === current.workspaceId)
+    : undefined;
+  if (!canUserEditDocument(current, requestingUserEmail, ws)) {
+    throw new Error('You have view-only access to this document.');
+  }
+
+  const record: DocumentAttachment = {
+    ...attachment,
+    id: generateId('att'),
+    uploadedAt: new Date().toISOString(),
+    uploadedBy: requestingUserEmail.toLowerCase(),
+  };
+
+  const updated: Document = {
+    ...current,
+    attachments: [...(current.attachments ?? []), record],
+    updatedAt: new Date().toISOString(),
+  };
+
+  docs[index] = updated;
+  writeDocumentsToStorage(docs);
+  return updated;
+}
+
+/**
+ * Removes an attachment from a document. Requires edit permission.
+ */
+export async function removeDocumentAttachment(
+  docId: string,
+  attachmentId: string,
+  requestingUserEmail: string
+): Promise<Document> {
+  await delay(60);
+  const docs = readDocumentsFromStorage();
+  const index = docs.findIndex((doc) => doc.id === docId);
+  if (index === -1) {
+    throw new Error('Document not found.');
+  }
+
+  const current = docs[index];
+  const workspaces = readWorkspacesFromStorage();
+  const ws = current.workspaceId
+    ? workspaces.find((w) => w.id === current.workspaceId)
+    : undefined;
+  if (!canUserEditDocument(current, requestingUserEmail, ws)) {
+    throw new Error('You have view-only access to this document.');
+  }
+
+  const updated: Document = {
+    ...current,
+    attachments: (current.attachments ?? []).filter((a) => a.id !== attachmentId),
+    updatedAt: new Date().toISOString(),
+  };
+
+  docs[index] = updated;
+  writeDocumentsToStorage(docs);
+  return updated;
+}
+
+/**
+ * Updates a document's visibility ('private' | 'public'). Owner only.
+ */
+export async function updateDocumentVisibility(
+  id: string,
+  visibility: DocumentVisibility,
+  requestingUserEmail: string
+): Promise<Document> {
+  return updateDocument(id, { visibility }, requestingUserEmail);
+}
+
+/**
+ * Deletes a document permanently. Only the owner is allowed to delete.
+ */
 export async function deleteDocument(id: string, requestingUserEmail: string): Promise<void> {
-  activeUserEmail = requestingUserEmail.toLowerCase();
-  await api<void>(`/api/documents/${id}`, { method: 'DELETE' });
+  await delay(80);
+  const docs = readDocumentsFromStorage();
+  const doc = docs.find((d) => d.id === id);
+  if (!doc) {
+    throw new Error('Document not found.');
+  }
+  if (doc.ownerEmail.toLowerCase() !== requestingUserEmail.toLowerCase()) {
+    throw new Error('Only the document owner can delete this document.');
+  }
+  const filtered = docs.filter((d) => d.id !== id);
+  writeDocumentsToStorage(filtered);
 }
 
+/**
+ * Grants access to a document for a collaborator email with edit or view-only permission.
+ */
 export async function shareDocument(
   id: string,
   targetEmail: string,
-  grantedByEmail: string
+  grantedByEmail: string,
+  permission: SharePermission = 'edit'
 ): Promise<Document> {
-  activeUserEmail = grantedByEmail.toLowerCase();
-  const { document } = await api<{ document: Document }>(`/api/documents/${id}/shares`, {
-    method: 'POST',
-    body: JSON.stringify({ email: targetEmail }),
-  });
-  return document;
+  await delay(80);
+  const docs = readDocumentsFromStorage();
+  const index = docs.findIndex((d) => d.id === id);
+  if (index === -1) {
+    throw new Error('Document not found.');
+  }
+
+  const doc = docs[index];
+  if (doc.ownerEmail.toLowerCase() !== grantedByEmail.toLowerCase()) {
+    throw new Error('Only the document owner can manage sharing.');
+  }
+
+  const normalizedTarget = targetEmail.trim().toLowerCase();
+  if (normalizedTarget === doc.ownerEmail.toLowerCase()) {
+    throw new Error('This user already owns the document.');
+  }
+
+  const existingIndex = doc.shares.findIndex(
+    (s) => s.email.toLowerCase() === normalizedTarget
+  );
+  if (existingIndex !== -1) {
+    const updatedShares = [...doc.shares];
+    updatedShares[existingIndex] = { ...updatedShares[existingIndex], permission };
+    const updated: Document = {
+      ...doc,
+      shares: updatedShares,
+      updatedAt: new Date().toISOString(),
+    };
+    docs[index] = updated;
+    writeDocumentsToStorage(docs);
+    return updated;
+  }
+
+  const newShare: DocumentShare = {
+    email: normalizedTarget,
+    permission,
+    grantedAt: new Date().toISOString(),
+    grantedBy: grantedByEmail.toLowerCase(),
+  };
+
+  const updated: Document = {
+    ...doc,
+    shares: [...doc.shares, newShare],
+    updatedAt: new Date().toISOString(),
+  };
+
+  docs[index] = updated;
+  writeDocumentsToStorage(docs);
+  return updated;
 }
 
+/**
+ * Updates an existing collaborator's permission ('edit' or 'view').
+ */
+export async function updateSharePermission(
+  id: string,
+  targetEmail: string,
+  requestingUserEmail: string,
+  permission: SharePermission
+): Promise<Document> {
+  await delay(60);
+  const docs = readDocumentsFromStorage();
+  const index = docs.findIndex((d) => d.id === id);
+  if (index === -1) {
+    throw new Error('Document not found.');
+  }
+
+  const doc = docs[index];
+  if (doc.ownerEmail.toLowerCase() !== requestingUserEmail.toLowerCase()) {
+    throw new Error('Only the document owner can change permissions.');
+  }
+
+  const normalizedTarget = targetEmail.trim().toLowerCase();
+  const updated: Document = {
+    ...doc,
+    shares: doc.shares.map((s) =>
+      s.email.toLowerCase() === normalizedTarget ? { ...s, permission } : s
+    ),
+    updatedAt: new Date().toISOString(),
+  };
+
+  docs[index] = updated;
+  writeDocumentsToStorage(docs);
+  return updated;
+}
+
+/**
+ * Revokes a collaborator's access to a document.
+ */
 export async function revokeShare(
   id: string,
   targetEmail: string,
   requestingUserEmail: string
 ): Promise<Document> {
-  activeUserEmail = requestingUserEmail.toLowerCase();
-  const { document } = await api<{ document: Document }>(
-    `/api/documents/${id}/shares/${encodeURIComponent(targetEmail)}`,
-    { method: 'DELETE' }
-  );
-  return document;
+  await delay(80);
+  const docs = readDocumentsFromStorage();
+  const index = docs.findIndex((d) => d.id === id);
+  if (index === -1) {
+    throw new Error('Document not found.');
+  }
+
+  const doc = docs[index];
+  if (doc.ownerEmail.toLowerCase() !== requestingUserEmail.toLowerCase()) {
+    throw new Error('Only the document owner can revoke access.');
+  }
+
+  const normalizedTarget = targetEmail.trim().toLowerCase();
+  const updated: Document = {
+    ...doc,
+    shares: doc.shares.filter((s) => s.email.toLowerCase() !== normalizedTarget),
+    updatedAt: new Date().toISOString(),
+  };
+
+  docs[index] = updated;
+  writeDocumentsToStorage(docs);
+  return updated;
 }
 
-export function canUserAccessDocument(doc: Document, userEmail: string): boolean {
+export function isUserInWorkspace(workspace: Workspace | undefined, userEmail: string): boolean {
+  if (!workspace) return false;
   const normalized = userEmail.toLowerCase();
   return (
-    doc.ownerEmail.toLowerCase() === normalized ||
-    doc.shares.some((s: DocumentShare) => s.email.toLowerCase() === normalized)
+    workspace.ownerEmail.toLowerCase() === normalized ||
+    workspace.memberEmails.some((m) => m.toLowerCase() === normalized)
   );
+}
+
+/**
+ * Returns workspaces visible to the user (owner or invited member).
+ */
+export async function getWorkspaces(userEmail?: string): Promise<Workspace[]> {
+  await delay(30);
+  const workspaces = readWorkspacesFromStorage();
+  const sorted = [...workspaces].sort(
+    (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+  );
+  if (!userEmail) return sorted;
+  return sorted.filter((ws) => isUserInWorkspace(ws, userEmail));
+}
+
+export async function createWorkspace(input: CreateWorkspaceInput): Promise<Workspace> {
+  await delay(60);
+  const now = new Date().toISOString();
+  const ownerEmail = input.ownerEmail.toLowerCase();
+  const memberEmails = Array.from(
+    new Set(
+      (input.memberEmails ?? [])
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e && e !== ownerEmail)
+    )
+  );
+
+  const newWorkspace: Workspace = {
+    id: generateId('ws'),
+    name: input.name.trim() || 'Untitled Workspace',
+    description: input.description?.trim() || '',
+    ownerEmail,
+    memberEmails,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const workspaces = readWorkspacesFromStorage();
+  workspaces.unshift(newWorkspace);
+  writeWorkspacesToStorage(workspaces);
+  return newWorkspace;
+}
+
+export async function updateWorkspace(
+  id: string,
+  updates: UpdateWorkspaceInput,
+  requestingUserEmail: string
+): Promise<Workspace> {
+  await delay(60);
+  const workspaces = readWorkspacesFromStorage();
+  const index = workspaces.findIndex((w) => w.id === id);
+  if (index === -1) {
+    throw new Error('Workspace not found.');
+  }
+  const current = workspaces[index];
+  if (!isUserInWorkspace(current, requestingUserEmail)) {
+    throw new Error('Only workspace members can update this workspace.');
+  }
+
+  const updated: Workspace = {
+    ...current,
+    ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
+    ...(updates.description !== undefined ? { description: updates.description.trim() } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  workspaces[index] = updated;
+  writeWorkspacesToStorage(workspaces);
+  return updated;
+}
+
+export async function addWorkspaceMember(
+  id: string,
+  targetEmail: string,
+  requestingUserEmail: string
+): Promise<Workspace> {
+  await delay(60);
+  const workspaces = readWorkspacesFromStorage();
+  const index = workspaces.findIndex((w) => w.id === id);
+  if (index === -1) {
+    throw new Error('Workspace not found.');
+  }
+  const current = workspaces[index];
+  if (!isUserInWorkspace(current, requestingUserEmail)) {
+    throw new Error('Only workspace members can invite teammates.');
+  }
+
+  const normalized = targetEmail.trim().toLowerCase();
+  if (normalized === current.ownerEmail.toLowerCase()) {
+    throw new Error('This user already owns the workspace.');
+  }
+  if (current.memberEmails.some((m) => m.toLowerCase() === normalized)) {
+    return current;
+  }
+
+  const updated: Workspace = {
+    ...current,
+    memberEmails: [...current.memberEmails, normalized],
+    updatedAt: new Date().toISOString(),
+  };
+  workspaces[index] = updated;
+  writeWorkspacesToStorage(workspaces);
+  return updated;
+}
+
+export async function removeWorkspaceMember(
+  id: string,
+  targetEmail: string,
+  requestingUserEmail: string
+): Promise<Workspace> {
+  await delay(60);
+  const workspaces = readWorkspacesFromStorage();
+  const index = workspaces.findIndex((w) => w.id === id);
+  if (index === -1) {
+    throw new Error('Workspace not found.');
+  }
+  const current = workspaces[index];
+  if (current.ownerEmail.toLowerCase() !== requestingUserEmail.toLowerCase()) {
+    throw new Error('Only the workspace owner can remove members.');
+  }
+
+  const normalized = targetEmail.trim().toLowerCase();
+  const updated: Workspace = {
+    ...current,
+    memberEmails: current.memberEmails.filter((m) => m.toLowerCase() !== normalized),
+    updatedAt: new Date().toISOString(),
+  };
+  workspaces[index] = updated;
+  writeWorkspacesToStorage(workspaces);
+  return updated;
+}
+
+export async function deleteWorkspace(id: string, requestingUserEmail: string): Promise<void> {
+  await delay(60);
+  const workspaces = readWorkspacesFromStorage();
+  const ws = workspaces.find((w) => w.id === id);
+  if (!ws) {
+    throw new Error('Workspace not found.');
+  }
+  if (ws.ownerEmail.toLowerCase() !== requestingUserEmail.toLowerCase()) {
+    throw new Error('Only the workspace owner can delete this workspace.');
+  }
+
+  // Detach documents instead of deleting users' files
+  const docs = readDocumentsFromStorage();
+  const updatedDocs = docs.map((d) =>
+    d.workspaceId === id ? { ...d, workspaceId: null } : d
+  );
+  writeDocumentsToStorage(updatedDocs);
+  writeWorkspacesToStorage(workspaces.filter((w) => w.id !== id));
+}
+
+export function getUserDocumentPermission(
+  doc: Document,
+  userEmail: string,
+  workspace?: Workspace
+): 'owner' | SharePermission | 'none' {
+  const normalized = userEmail.toLowerCase();
+  if (doc.ownerEmail.toLowerCase() === normalized) return 'owner';
+
+  const share = doc.shares.find((s) => s.email.toLowerCase() === normalized);
+  if (share) {
+    return share.permission === 'view' ? 'view' : 'edit';
+  }
+
+  // All files added into a workspace are visible & editable to all workspace members
+  if (doc.workspaceId && workspace && workspace.id === doc.workspaceId && isUserInWorkspace(workspace, normalized)) {
+    return 'edit';
+  }
+
+  // Public files are visible (read-only) to any signed-in workspace user
+  if (doc.visibility === 'public') {
+    return 'view';
+  }
+
+  return 'none';
+}
+
+export function canUserAccessDocument(
+  doc: Document,
+  userEmail: string,
+  workspace?: Workspace
+): boolean {
+  return getUserDocumentPermission(doc, userEmail, workspace) !== 'none';
+}
+
+export function canUserEditDocument(
+  doc: Document,
+  userEmail: string,
+  workspace?: Workspace
+): boolean {
+  const permission = getUserDocumentPermission(doc, userEmail, workspace);
+  return permission === 'owner' || permission === 'edit';
 }

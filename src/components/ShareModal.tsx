@@ -1,17 +1,32 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { AlertCircle, Crown, Lock, MailPlus, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
-import { Document, User } from '../types/document';
-import { getDisplayUser } from '../services/documentService';
+import {
+  AlertCircle,
+  ChevronDown,
+  Crown,
+  Eye,
+  FolderKanban,
+  Globe,
+  Lock,
+  MailPlus,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { Document, SharePermission, User, Workspace } from '../types/document';
+import { getDisplayUser, getUserDocumentPermission } from '../services/documentService';
 import { formatRelativeTimestamp, validateShareEmail } from '../utils/markdown';
 import { AvatarBadge } from './AvatarBadge';
 
 interface ShareModalProps {
   isOpen: boolean;
   document: Document;
+  workspace?: Workspace;
   activeUser: User;
   allUsers: User[];
   onClose: () => void;
-  onGrantShare: (targetEmail: string) => Promise<void>;
+  onGrantShare: (targetEmail: string, permission: SharePermission) => Promise<void>;
+  onUpdateSharePermission: (targetEmail: string, permission: SharePermission) => Promise<void>;
   onRevokeShare: (targetEmail: string) => Promise<void>;
   onRequestDelete?: () => void;
 }
@@ -19,20 +34,26 @@ interface ShareModalProps {
 export function ShareModal({
   isOpen,
   document: doc,
+  workspace,
   activeUser,
   allUsers,
   onClose,
   onGrantShare,
+  onUpdateSharePermission,
   onRevokeShare,
   onRequestDelete,
 }: ShareModalProps) {
   const [emailInput, setEmailInput] = useState('');
+  const [invitePermission, setInvitePermission] = useState<SharePermission>('edit');
+  const [memberPermissions, setMemberPermissions] = useState<Record<string, SharePermission>>({});
   const [emailError, setEmailError] = useState<string | null>(null);
   const [busyEmail, setBusyEmail] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       setEmailInput('');
+      setInvitePermission('edit');
+      setMemberPermissions({});
       setEmailError(null);
       setBusyEmail(null);
       return;
@@ -48,19 +69,32 @@ export function ShareModal({
   if (!isOpen) return null;
 
   const isOwner = doc.ownerEmail.toLowerCase() === activeUser.email.toLowerCase();
+  const activeUserPermission = getUserDocumentPermission(doc, activeUser.email, workspace);
   const ownerUser = getDisplayUser(doc.ownerEmail);
   const sharedEmails = doc.shares.map((s) => s.email.toLowerCase());
   const shareableSeededUsers = allUsers.filter(
     (u) => u.email.toLowerCase() !== doc.ownerEmail.toLowerCase()
   );
 
-  const handleGrant = async (email: string) => {
+  const handleGrant = async (email: string, permission: SharePermission) => {
     setEmailError(null);
     setBusyEmail(email.toLowerCase());
     try {
-      await onGrantShare(email);
+      await onGrantShare(email, permission);
     } catch (err) {
       setEmailError(err instanceof Error ? err.message : 'Unable to share document.');
+    } finally {
+      setBusyEmail(null);
+    }
+  };
+
+  const handlePermissionChange = async (email: string, permission: SharePermission) => {
+    setEmailError(null);
+    setBusyEmail(email.toLowerCase());
+    try {
+      await onUpdateSharePermission(email, permission);
+    } catch (err) {
+      setEmailError(err instanceof Error ? err.message : 'Unable to update access level.');
     } finally {
       setBusyEmail(null);
     }
@@ -88,7 +122,7 @@ export function ShareModal({
       return;
     }
 
-    await handleGrant(validation.normalized);
+    await handleGrant(validation.normalized, invitePermission);
     setEmailInput('');
   };
 
@@ -105,7 +139,7 @@ export function ShareModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="share-modal-title"
-        className="animate-modal-in w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10"
+        className="animate-modal-in w-full max-w-xl rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10"
       >
         <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-slate-100">
           <div className="min-w-0">
@@ -129,11 +163,39 @@ export function ShareModal({
         <div className="px-6 py-5 space-y-5 max-h-[70vh] overflow-y-auto">
           {!isOwner && (
             <div className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-              <Lock className="w-4 h-4 shrink-0 text-slate-500 mt-0.5" aria-hidden="true" />
+              {activeUserPermission === 'view' ? (
+                <Eye className="w-4 h-4 shrink-0 text-slate-500 mt-0.5" aria-hidden="true" />
+              ) : (
+                <Lock className="w-4 h-4 shrink-0 text-slate-500 mt-0.5" aria-hidden="true" />
+              )}
               <p className="leading-relaxed">
-                You are editing as a shared collaborator. Only{' '}
-                <span className="font-medium text-slate-900">{ownerUser.name}</span> can manage
-                sharing permissions or delete this document.
+                {activeUserPermission === 'view'
+                  ? 'You have view-only access to this document.'
+                  : workspace
+                    ? `You can edit as a member of ${workspace.name}.`
+                    : 'You are editing as a shared collaborator.'}{' '}
+                Only <span className="font-medium text-slate-900">{ownerUser.name}</span> can
+                change permissions or delete this document.
+              </p>
+            </div>
+          )}
+
+          {workspace && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-indigo-200 bg-indigo-50/60 px-3.5 py-2.5 text-xs text-indigo-800">
+              <FolderKanban className="w-4 h-4 shrink-0 text-indigo-600 mt-0.5" aria-hidden="true" />
+              <p className="leading-relaxed">
+                Inside <span className="font-semibold">{workspace.name}</span> — all members of this
+                workspace can view and edit this file.
+              </p>
+            </div>
+          )}
+
+          {doc.visibility === 'public' && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs text-emerald-800">
+              <Globe className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" aria-hidden="true" />
+              <p className="leading-relaxed">
+                This document is <span className="font-semibold">Public</span> — anyone in Ajaia Docs
+                can view it. Change visibility from the document menu on the dashboard.
               </p>
             </div>
           )}
@@ -146,7 +208,7 @@ export function ShareModal({
               >
                 Invite by email
               </label>
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   id="share-email-input"
                   type="email"
@@ -158,14 +220,34 @@ export function ShareModal({
                   placeholder="colleague@ajaia.test"
                   className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 />
-                <button
-                  type="submit"
-                  disabled={busyEmail !== null}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
-                >
-                  <MailPlus className="w-4 h-4" aria-hidden="true" />
-                  Invite
-                </button>
+                <div className="flex gap-2 shrink-0">
+                  <div className="relative flex items-center">
+                    <label htmlFor="invite-permission-select" className="sr-only">
+                      Access permission for invited user
+                    </label>
+                    <select
+                      id="invite-permission-select"
+                      value={invitePermission}
+                      onChange={(e) => setInvitePermission(e.target.value as SharePermission)}
+                      className="h-full appearance-none rounded-lg border border-slate-200 bg-white pl-3 pr-7 py-2 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                    >
+                      <option value="edit">Can edit</option>
+                      <option value="view">View only</option>
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute right-2 w-3.5 h-3.5 text-slate-400"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busyEmail !== null}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <MailPlus className="w-4 h-4" aria-hidden="true" />
+                    Invite
+                  </button>
+                </div>
               </div>
               {emailError && (
                 <p
@@ -189,10 +271,12 @@ export function ShareModal({
                 {shareableSeededUsers.map((user) => {
                   const hasAccess = sharedEmails.includes(user.email.toLowerCase());
                   const isBusy = busyEmail === user.email.toLowerCase();
+                  const selectedPermission: SharePermission =
+                    memberPermissions[user.email.toLowerCase()] ?? 'edit';
                   return (
                     <li
                       key={user.email}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-3.5 py-2.5"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <AvatarBadge user={user} size="md" />
@@ -216,17 +300,40 @@ export function ShareModal({
                           {isBusy ? 'Removing...' : 'Remove Access'}
                         </button>
                       ) : (
-                        <button
-                          key="grant"
-                          type="button"
-                          onClick={() => handleGrant(user.email)}
-                          disabled={isBusy}
-                          aria-label={`Grant access to ${user.name}`}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
-                        >
-                          <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                          {isBusy ? 'Granting...' : 'Grant Access'}
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="relative flex items-center">
+                            <select
+                              aria-label={`Permission for ${user.name}`}
+                              value={selectedPermission}
+                              onChange={(e) =>
+                                setMemberPermissions((prev) => ({
+                                  ...prev,
+                                  [user.email.toLowerCase()]: e.target.value as SharePermission,
+                                }))
+                              }
+                              disabled={isBusy}
+                              className="h-8 appearance-none rounded-lg border border-slate-200 bg-white pl-2.5 pr-6 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                            >
+                              <option value="edit">Can edit</option>
+                              <option value="view">View only</option>
+                            </select>
+                            <ChevronDown
+                              className="pointer-events-none absolute right-1.5 w-3.5 h-3.5 text-slate-400"
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <button
+                            key="grant"
+                            type="button"
+                            onClick={() => handleGrant(user.email, selectedPermission)}
+                            disabled={isBusy}
+                            aria-label={`Grant access to ${user.name}`}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                            {isBusy ? 'Granting...' : 'Grant Access'}
+                          </button>
+                        </div>
                       )}
                     </li>
                   );
@@ -270,10 +377,11 @@ export function ShareModal({
                 doc.shares.map((share) => {
                   const collaborator = getDisplayUser(share.email);
                   const isBusy = busyEmail === share.email.toLowerCase();
+                  const sharePerm: SharePermission = share.permission === 'view' ? 'view' : 'edit';
                   return (
                     <li
                       key={share.email}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-3.5 py-2.5"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <AvatarBadge user={collaborator} size="md" />
@@ -290,18 +398,41 @@ export function ShareModal({
                         </div>
                       </div>
                       {isOwner ? (
-                        <button
-                          type="button"
-                          onClick={() => handleRevoke(share.email)}
-                          disabled={isBusy}
-                          aria-label={`Revoke access for ${collaborator.name}`}
-                          className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
-                        >
-                          Remove
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="relative flex items-center">
+                            <select
+                              aria-label={`Access level for ${collaborator.name}`}
+                              value={sharePerm}
+                              onChange={(e) =>
+                                void handlePermissionChange(
+                                  share.email,
+                                  e.target.value as SharePermission
+                                )
+                              }
+                              disabled={isBusy}
+                              className="h-7 appearance-none rounded-md border border-slate-200 bg-white pl-2 pr-6 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
+                            >
+                              <option value="edit">Can edit</option>
+                              <option value="view">View only</option>
+                            </select>
+                            <ChevronDown
+                              className="pointer-events-none absolute right-1.5 w-3 h-3 text-slate-400"
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRevoke(share.email)}
+                            disabled={isBusy}
+                            aria-label={`Revoke access for ${collaborator.name}`}
+                            className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+                          >
+                            Remove
+                          </button>
+                        </div>
                       ) : (
-                        <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-                          Can edit
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 whitespace-nowrap shrink-0">
+                          {sharePerm === 'view' ? 'View only' : 'Can edit'}
                         </span>
                       )}
                     </li>

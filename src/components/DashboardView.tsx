@@ -1,30 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   FileText,
+  FolderKanban,
   FolderOpen,
-  MoreVertical,
-  Pencil,
   Plus,
   Search,
-  Share2,
-  Trash2,
   Upload,
   Users,
 } from 'lucide-react';
-import { Document, User } from '../types/document';
-import { getDisplayUser } from '../services/documentService';
-import {
-  extractPreviewSnippet,
-  formatFullTimestamp,
-  formatRelativeTimestamp,
-} from '../utils/markdown';
+import { Document, DocumentVisibility, User, Workspace } from '../types/document';
+import { getDisplayUser, getUserDocumentPermission } from '../services/documentService';
+import { extractPreviewSnippet, formatRelativeTimestamp } from '../utils/markdown';
 import { AvatarBadge } from './AvatarBadge';
+import { DocumentCard } from './DocumentCard';
 import { UserSwitcher } from './UserSwitcher';
 
 interface DashboardViewProps {
   activeUser: User;
   users: User[];
   documents: Document[];
+  workspaces: Workspace[];
   isLoading: boolean;
   onSelectUser: (user: User) => void;
   onCreateDocument: () => void;
@@ -32,15 +28,19 @@ interface DashboardViewProps {
   onOpenDocument: (doc: Document) => void;
   onRenameDocument: (doc: Document) => void;
   onShareDocument: (doc: Document) => void;
+  onUpdateVisibility: (doc: Document, visibility: DocumentVisibility) => void;
   onDeleteDocument: (doc: Document) => void;
+  onCreateWorkspace: () => void;
+  onOpenWorkspace: (workspace: Workspace) => void;
 }
 
-type DashboardTab = 'all' | 'owned' | 'shared';
+type DashboardTab = 'all' | 'owned' | 'shared' | 'workspaces';
 
 export function DashboardView({
   activeUser,
   users,
   documents,
+  workspaces,
   isLoading,
   onSelectUser,
   onCreateDocument,
@@ -48,48 +48,44 @@ export function DashboardView({
   onOpenDocument,
   onRenameDocument,
   onShareDocument,
+  onUpdateVisibility,
   onDeleteDocument,
+  onCreateWorkspace,
+  onOpenWorkspace,
 }: DashboardViewProps) {
   const [activeTab, setActiveTab] = useState<DashboardTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [openMenuDocId, setOpenMenuDocId] = useState<string | null>(null);
-  const menuContainerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!openMenuDocId) return;
+  const workspaceMap = useMemo(() => {
+    const map = new Map<string, Workspace>();
+    for (const ws of workspaces) {
+      map.set(ws.id, ws);
+    }
+    return map;
+  }, [workspaces]);
 
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        menuContainerRef.current &&
-        !menuContainerRef.current.contains(event.target as Node)
-      ) {
-        setOpenMenuDocId(null);
+  const workspaceDocCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const doc of documents) {
+      if (doc.workspaceId) {
+        counts.set(doc.workspaceId, (counts.get(doc.workspaceId) ?? 0) + 1);
       }
-    };
+    }
+    return counts;
+  }, [documents]);
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpenMenuDocId(null);
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [openMenuDocId]);
-
-  const { myDocs, sharedDocs } = useMemo(() => {
+  const { myDocs, sharedDocs, filteredWorkspaces } = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const matchesQuery = (doc: Document) => {
+    const matchesDocQuery = (doc: Document) => {
       if (!query) return true;
       const snippet = extractPreviewSnippet(doc.contentHtml, 400).toLowerCase();
+      const wsName = doc.workspaceId ? workspaceMap.get(doc.workspaceId)?.name.toLowerCase() ?? '' : '';
       return (
         doc.title.toLowerCase().includes(query) ||
         snippet.includes(query) ||
-        doc.ownerEmail.toLowerCase().includes(query)
+        doc.ownerEmail.toLowerCase().includes(query) ||
+        wsName.includes(query)
       );
     };
 
@@ -97,180 +93,38 @@ export function DashboardView({
     const shared: Document[] = [];
 
     for (const doc of documents) {
-      if (!matchesQuery(doc)) continue;
-      if (doc.ownerEmail.toLowerCase() === activeUser.email.toLowerCase()) {
+      if (!matchesDocQuery(doc)) continue;
+      const ws = doc.workspaceId ? workspaceMap.get(doc.workspaceId) : undefined;
+      const perm = getUserDocumentPermission(doc, activeUser.email, ws);
+      if (perm === 'owner') {
         owned.push(doc);
-      } else if (
-        doc.shares.some((s) => s.email.toLowerCase() === activeUser.email.toLowerCase())
-      ) {
+      } else if (perm !== 'none') {
         shared.push(doc);
       }
     }
 
-    return { myDocs: owned, sharedDocs: shared };
-  }, [documents, activeUser.email, searchQuery]);
+    const matchingWorkspaces = workspaces.filter((ws) => {
+      if (!query) return true;
+      return (
+        ws.name.toLowerCase().includes(query) ||
+        (ws.description ?? '').toLowerCase().includes(query)
+      );
+    });
 
-  const totalOwned = useMemo(
-    () =>
-      documents.filter(
-        (d) => d.ownerEmail.toLowerCase() === activeUser.email.toLowerCase()
-      ).length,
-    [documents, activeUser.email]
-  );
+    return { myDocs: owned, sharedDocs: shared, filteredWorkspaces: matchingWorkspaces };
+  }, [documents, workspaces, workspaceMap, activeUser.email, searchQuery]);
 
-  const totalShared = useMemo(
-    () =>
-      documents.filter(
-        (d) =>
-          d.ownerEmail.toLowerCase() !== activeUser.email.toLowerCase() &&
-          d.shares.some((s) => s.email.toLowerCase() === activeUser.email.toLowerCase())
-      ).length,
-    [documents, activeUser.email]
-  );
-
-  const renderDocumentCard = (doc: Document, isOwner: boolean) => {
-    const ownerUser = getDisplayUser(doc.ownerEmail);
-    const snippet = extractPreviewSnippet(doc.contentHtml, 140, doc.title);
-    const shareCount = doc.shares.length;
-    const relativeTime = formatRelativeTimestamp(doc.updatedAt);
-    const fullTime = formatFullTimestamp(doc.updatedAt);
-
-    const isMenuOpen = openMenuDocId === doc.id;
-
-    return (
-      <article
-        key={doc.id}
-        className={`group relative flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 transition-all duration-150 hover:border-slate-300 hover:shadow-md hover:shadow-slate-900/5 ${
-          isMenuOpen ? 'z-20' : ''
-        }`}
-      >
-        <div>
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0">
-              {isOwner ? (
-                <span className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 whitespace-nowrap shrink-0">
-                  Owner
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 whitespace-nowrap truncate max-w-[210px]">
-                  <AvatarBadge user={ownerUser} size="xs" />
-                  <span className="truncate">Owned by {ownerUser.name}</span>
-                </span>
-              )}
-            </div>
-
-            {isOwner && (
-              <div
-                ref={isMenuOpen ? menuContainerRef : undefined}
-                className="relative z-20 shrink-0"
-              >
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setOpenMenuDocId((prev) => (prev === doc.id ? null : doc.id));
-                  }}
-                  aria-haspopup="menu"
-                  aria-expanded={isMenuOpen}
-                  aria-label={`More actions for "${doc.title}"`}
-                  title="More actions"
-                  className={`rounded-md p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 ${
-                    isMenuOpen
-                      ? 'bg-slate-100 text-slate-900'
-                      : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
-                  }`}
-                >
-                  <MoreVertical className="w-4 h-4" />
-                </button>
-
-                {isMenuOpen && (
-                  <div
-                    role="menu"
-                    aria-label={`Actions for "${doc.title}"`}
-                    onClick={(e) => e.stopPropagation()}
-                    className="animate-fade-in absolute right-0 top-full mt-1.5 w-44 rounded-lg border border-slate-200 bg-white p-1 shadow-lg shadow-slate-900/10 z-30"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenMenuDocId(null);
-                        onRenameDocument(doc);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors"
-                    >
-                      <Pencil className="w-4 h-4 text-slate-500" aria-hidden="true" />
-                      <span>Edit name</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenMenuDocId(null);
-                        onShareDocument(doc);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors"
-                    >
-                      <Share2 className="w-4 h-4 text-slate-500" aria-hidden="true" />
-                      <span>Share</span>
-                    </button>
-                    <div className="my-1 h-px bg-slate-100" aria-hidden="true" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenMenuDocId(null);
-                        onDeleteDocument(doc);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-red-600 hover:bg-red-50 transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      <span>Delete</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <h3 className="mt-3 text-[15px] font-semibold text-slate-900 leading-snug tracking-tight">
-            <button
-              type="button"
-              onClick={() => onOpenDocument(doc)}
-              className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 rounded-sm after:absolute after:inset-0 after:rounded-xl after:content-[''] group-hover:text-indigo-700 transition-colors line-clamp-1"
-            >
-              {doc.title}
-            </button>
-          </h3>
-
-          <p className="mt-2 text-sm text-slate-500 leading-relaxed line-clamp-2 min-h-[2.6rem]">
-            {snippet}
-          </p>
-        </div>
-
-        <div className="mt-5 pt-3.5 border-t border-slate-100 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums min-w-0">
-            <span title={fullTime} className="truncate">
-              Updated {relativeTime}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {shareCount > 0 ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 whitespace-nowrap">
-                <Users className="w-3 h-3" aria-hidden="true" />
-                {isOwner ? `Shared · ${shareCount}` : 'Shared'}
-              </span>
-            ) : (
-              <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 whitespace-nowrap">
-                Private
-              </span>
-            )}
-          </div>
-        </div>
-      </article>
-    );
-  };
+  const { totalOwned, totalShared } = useMemo(() => {
+    let ownedCount = 0;
+    let sharedCount = 0;
+    for (const doc of documents) {
+      const ws = doc.workspaceId ? workspaceMap.get(doc.workspaceId) : undefined;
+      const perm = getUserDocumentPermission(doc, activeUser.email, ws);
+      if (perm === 'owner') ownedCount += 1;
+      else if (perm !== 'none') sharedCount += 1;
+    }
+    return { totalOwned: ownedCount, totalShared: sharedCount };
+  }, [documents, workspaceMap, activeUser.email]);
 
   const renderSkeletonGrid = () => (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -293,6 +147,64 @@ export function DashboardView({
       ))}
     </div>
   );
+
+  const renderWorkspaceCard = (ws: Workspace) => {
+    const ownerUser = getDisplayUser(ws.ownerEmail);
+    const memberUsers = [ownerUser, ...ws.memberEmails.map((email) => getDisplayUser(email))];
+    const docCount = workspaceDocCounts.get(ws.id) ?? 0;
+
+    return (
+      <article
+        key={ws.id}
+        className="group relative flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 transition-all duration-150 hover:border-slate-300 hover:shadow-md hover:shadow-slate-900/5"
+      >
+        <div>
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-indigo-100 bg-indigo-50 text-indigo-600">
+              <FolderKanban className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div className="flex items-center -space-x-0.5" aria-label={`${memberUsers.length} members`}>
+              {memberUsers.slice(0, 4).map((member) => (
+                <div key={member.email} className="rounded-full ring-2 ring-white">
+                  <AvatarBadge user={member} size="xs" />
+                </div>
+              ))}
+              {memberUsers.length > 4 && (
+                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-200 text-[10px] font-semibold text-slate-700 ring-2 ring-white">
+                  +{memberUsers.length - 4}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <h3 className="mt-3.5 text-[15px] font-semibold text-slate-900 leading-snug tracking-tight">
+            <button
+              type="button"
+              onClick={() => onOpenWorkspace(ws)}
+              className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 rounded-sm after:absolute after:inset-0 after:rounded-xl after:content-[''] group-hover:text-indigo-700 transition-colors line-clamp-1"
+            >
+              {ws.name}
+            </button>
+          </h3>
+
+          <p className="mt-1.5 text-sm text-slate-500 leading-relaxed line-clamp-2 min-h-[2.5rem]">
+            {ws.description || 'Shared directory where all members can view, edit, and import documents.'}
+          </p>
+        </div>
+
+        <div className="mt-4 pt-3.5 border-t border-slate-100 flex items-center justify-between gap-3 text-xs text-slate-500 tabular-nums">
+          <span className="truncate">
+            {docCount} {docCount === 1 ? 'file' : 'files'} · {memberUsers.length}{' '}
+            {memberUsers.length === 1 ? 'member' : 'members'} · {formatRelativeTimestamp(ws.updatedAt)}
+          </span>
+          <span className="inline-flex items-center gap-1 font-medium text-indigo-600 group-hover:translate-x-0.5 transition-transform shrink-0">
+            Open
+            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+          </span>
+        </div>
+      </article>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
@@ -347,7 +259,9 @@ export function DashboardView({
               Welcome back, {activeUser.name.split(' ')[0]}
             </h1>
             <p className="mt-1 text-sm text-slate-500 tabular-nums">
-              {totalOwned} owned {totalOwned === 1 ? 'document' : 'documents'} · {totalShared} shared with you
+              {totalOwned} owned {totalOwned === 1 ? 'document' : 'documents'} · {totalShared}{' '}
+              shared or public · {workspaces.length}{' '}
+              {workspaces.length === 1 ? 'workspace' : 'workspaces'}
             </p>
           </div>
 
@@ -377,13 +291,14 @@ export function DashboardView({
           <div
             role="tablist"
             aria-label="Document sections"
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1 self-start"
+            className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-slate-100/80 p-1 self-start"
           >
             {(
               [
                 { id: 'all', label: 'All', count: totalOwned + totalShared },
                 { id: 'owned', label: 'My Documents', count: totalOwned },
                 { id: 'shared', label: 'Shared With Me', count: totalShared },
+                { id: 'workspaces', label: 'Workspaces', count: workspaces.length },
               ] as const
             ).map((tab) => {
               const selected = activeTab === tab.id;
@@ -419,25 +334,84 @@ export function DashboardView({
               aria-hidden="true"
             />
             <label htmlFor="dashboard-search" className="sr-only">
-              Search documents
+              Search documents and workspaces
             </label>
             <input
               id="dashboard-search"
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search documents..."
+              placeholder="Search documents or workspaces..."
               className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
             />
           </div>
         </div>
 
-        {/* Document Sections */}
+        {/* Sections */}
         <div className="mt-8 space-y-10">
           {isLoading ? (
             renderSkeletonGrid()
           ) : (
             <>
+              {(activeTab === 'all' || activeTab === 'workspaces') && (
+                <section aria-labelledby="workspaces-heading">
+                  <div className="mb-4 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <h2
+                        id="workspaces-heading"
+                        className="text-sm font-semibold text-slate-900 tracking-tight"
+                      >
+                        Workspaces
+                      </h2>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {filteredWorkspaces.length}{' '}
+                        {filteredWorkspaces.length === 1 ? 'directory' : 'directories'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onCreateWorkspace}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                      New Workspace
+                    </button>
+                  </div>
+
+                  {filteredWorkspaces.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {filteredWorkspaces.map((ws) => renderWorkspaceCard(ws))}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/70 px-6 py-10 text-center">
+                      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-400">
+                        <FolderKanban className="w-5 h-5" />
+                      </div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        {searchQuery.trim()
+                          ? 'No matching workspaces'
+                          : 'No workspaces yet'}
+                      </h3>
+                      <p className="mt-1 text-sm text-slate-500 max-w-sm">
+                        {searchQuery.trim()
+                          ? `No workspaces match "${searchQuery.trim()}".`
+                          : 'Create a shared workspace directory and invite teammates so everyone can view, edit, and import files together.'}
+                      </p>
+                      {!searchQuery.trim() && (
+                        <button
+                          type="button"
+                          onClick={onCreateWorkspace}
+                          className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap"
+                        >
+                          <Plus className="w-4 h-4" aria-hidden="true" />
+                          New Workspace
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
               {(activeTab === 'all' || activeTab === 'owned') && (
                 <section aria-labelledby="my-documents-heading">
                   <div className="mb-4 flex items-center justify-between gap-2">
@@ -454,7 +428,26 @@ export function DashboardView({
 
                   {myDocs.length > 0 ? (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {myDocs.map((doc) => renderDocumentCard(doc, true))}
+                      {myDocs.map((doc) => (
+                        <DocumentCard
+                          key={doc.id}
+                          doc={doc}
+                          activeUser={activeUser}
+                          workspace={doc.workspaceId ? workspaceMap.get(doc.workspaceId) : undefined}
+                          showWorkspaceBadge
+                          isMenuOpen={openMenuDocId === doc.id}
+                          onToggleMenu={(id) =>
+                            setOpenMenuDocId((prev) => (prev === id ? null : id))
+                          }
+                          onCloseMenu={() => setOpenMenuDocId(null)}
+                          onOpenDocument={onOpenDocument}
+                          onRenameDocument={onRenameDocument}
+                          onShareDocument={onShareDocument}
+                          onUpdateVisibility={onUpdateVisibility}
+                          onDeleteDocument={onDeleteDocument}
+                          onOpenWorkspace={onOpenWorkspace}
+                        />
+                      ))}
                     </div>
                   ) : (
                     <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/70 px-6 py-8 sm:py-12 text-center">
@@ -512,7 +505,26 @@ export function DashboardView({
 
                   {sharedDocs.length > 0 ? (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {sharedDocs.map((doc) => renderDocumentCard(doc, false))}
+                      {sharedDocs.map((doc) => (
+                        <DocumentCard
+                          key={doc.id}
+                          doc={doc}
+                          activeUser={activeUser}
+                          workspace={doc.workspaceId ? workspaceMap.get(doc.workspaceId) : undefined}
+                          showWorkspaceBadge
+                          isMenuOpen={openMenuDocId === doc.id}
+                          onToggleMenu={(id) =>
+                            setOpenMenuDocId((prev) => (prev === id ? null : id))
+                          }
+                          onCloseMenu={() => setOpenMenuDocId(null)}
+                          onOpenDocument={onOpenDocument}
+                          onRenameDocument={onRenameDocument}
+                          onShareDocument={onShareDocument}
+                          onUpdateVisibility={onUpdateVisibility}
+                          onDeleteDocument={onDeleteDocument}
+                          onOpenWorkspace={onOpenWorkspace}
+                        />
+                      ))}
                     </div>
                   ) : (
                     <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white/50 px-6 py-10 text-center">
@@ -526,8 +538,8 @@ export function DashboardView({
                       </h3>
                       <p className="mt-1 text-sm text-slate-500 max-w-sm">
                         {searchQuery.trim()
-                          ? `No shared documents match "${searchQuery.trim()}".`
-                          : 'When teammates share a document with your workspace account, it will appear here.'}
+                          ? `No shared or public documents match "${searchQuery.trim()}".`
+                          : 'Documents shared with you, workspace files, or public documents will appear here.'}
                       </p>
                     </div>
                   )}

@@ -1,5 +1,21 @@
 export const MAX_IMPORT_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2MB
 export const ALLOWED_IMPORT_EXTENSIONS = ['.txt', '.md'] as const;
+export const MAX_ATTACHMENT_SIZE_BYTES = 1 * 1024 * 1024; // 1MB per attachment (localStorage-safe)
+export const ALLOWED_ATTACHMENT_EXTENSIONS = [
+  '.pdf',
+  '.txt',
+  '.md',
+  '.csv',
+  '.json',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.doc',
+  '.docx',
+] as const;
+
+export type DraftImportMode = 'append' | 'replace';
 
 export interface FileValidationResult {
   valid: boolean;
@@ -188,6 +204,81 @@ export function validateImportFile(file: { name: string; size: number }): FileVa
     extension,
     suggestedTitle: cleanedTitle || 'Imported Document',
   };
+}
+
+export interface AttachmentValidationResult {
+  valid: boolean;
+  error?: string;
+  extension?: string;
+}
+
+export function validateAttachmentFile(file: {
+  name: string;
+  size: number;
+}): AttachmentValidationResult {
+  const name = (file.name || '').trim();
+  const lower = name.toLowerCase();
+  const dotIndex = lower.lastIndexOf('.');
+  const extension = dotIndex >= 0 ? lower.slice(dotIndex) : '';
+
+  if (
+    !(ALLOWED_ATTACHMENT_EXTENSIONS as readonly string[]).includes(extension)
+  ) {
+    const shownExt = extension || 'unknown';
+    return {
+      valid: false,
+      error: `Unsupported attachment type "${shownExt}". Allowed: PDF, TXT, MD, CSV, JSON, PNG, JPG, WEBP, DOC, or DOCX.`,
+    };
+  }
+
+  if (file.size === 0) {
+    return {
+      valid: false,
+      error: 'The selected file is empty and cannot be attached.',
+    };
+  }
+
+  if (file.size > MAX_ATTACHMENT_SIZE_BYTES) {
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+    return {
+      valid: false,
+      error: `Attachment is too large (${sizeMb} MB). Maximum supported size is 1MB per file.`,
+    };
+  }
+
+  return { valid: true, extension };
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, '')} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2).replace(/\.00$/, '')} MB`;
+}
+
+/**
+ * Merges imported safe HTML into an existing document draft.
+ */
+export function mergeDraftHtml(
+  existingHtml: string,
+  importedHtml: string,
+  mode: DraftImportMode
+): string {
+  const safeImported = importedHtml.trim() || '<p><br></p>';
+  if (mode === 'replace') {
+    return safeImported;
+  }
+
+  const trimmedExisting = existingHtml.trim();
+  const plainExisting = trimmedExisting
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .trim();
+
+  if (!plainExisting) {
+    return safeImported;
+  }
+
+  return `${trimmedExisting}<p><br></p>${safeImported}`;
 }
 
 export function validateDocumentTitle(title: string): TitleValidationResult {

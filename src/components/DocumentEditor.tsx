@@ -6,23 +6,43 @@ import {
   Bold,
   Check,
   ChevronDown,
+  Download,
+  Eye,
+  FileText,
+  FileUp,
+  Globe,
+  Image as ImageIcon,
   Italic,
   List,
   ListOrdered,
   Loader2,
+  Paperclip,
   Save,
   Share2,
+  Trash2,
   Type,
   Underline,
 } from 'lucide-react';
-import { Document, DocumentFont, User } from '../types/document';
-import { getDisplayUser } from '../services/documentService';
-import { countWords, formatFullTimestamp, validateDocumentTitle } from '../utils/markdown';
+import { Document, DocumentAttachment, DocumentFont, User, Workspace } from '../types/document';
+import { getDisplayUser, getUserDocumentPermission } from '../services/documentService';
+import {
+  countWords,
+  DraftImportMode,
+  formatFileSize,
+  formatFullTimestamp,
+  formatRelativeTimestamp,
+  mergeDraftHtml,
+  validateDocumentTitle,
+} from '../utils/markdown';
+import { AttachmentModal } from './AttachmentModal';
 import { AvatarBadge } from './AvatarBadge';
+import { ImportModal } from './ImportModal';
 import { UserSwitcher } from './UserSwitcher';
 
 interface DocumentEditorProps {
   document: Document;
+  workspace?: Workspace;
+  backLabel?: string;
   activeUser: User;
   users: User[];
   onSelectUser: (user: User) => void;
@@ -32,6 +52,14 @@ interface DocumentEditorProps {
     contentHtml?: string;
     fontFamily?: DocumentFont;
   }) => Promise<Document>;
+  onAttachFile: (payload: {
+    name: string;
+    mimeType: string;
+    size: number;
+    dataUrl: string;
+  }) => Promise<Document>;
+  onRemoveAttachment: (attachmentId: string) => Promise<Document>;
+  onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
   onOpenShare: () => void;
 }
 
@@ -60,11 +88,16 @@ const AUTOSAVE_DEBOUNCE_MS = 600;
 
 export function DocumentEditor({
   document: doc,
+  workspace,
+  backLabel = 'Dashboard',
   activeUser,
   users,
   onSelectUser,
   onBack,
   onSaveDocument,
+  onAttachFile,
+  onRemoveAttachment,
+  onNotify,
   onOpenShare,
 }: DocumentEditorProps) {
   const [title, setTitle] = useState(doc.title);
@@ -74,6 +107,9 @@ export function DocumentEditor({
   const [wordCount, setWordCount] = useState(() => countWords(doc.contentHtml));
   const [lastSavedAt, setLastSavedAt] = useState(doc.updatedAt);
   const [formats, setFormats] = useState<ActiveFormats>(DEFAULT_FORMATS);
+  const [isAttachModalOpen, setIsAttachModalOpen] = useState(false);
+  const [isDraftImportOpen, setIsDraftImportOpen] = useState(false);
+  const [removingAttachmentId, setRemovingAttachmentId] = useState<string | null>(null);
 
   const editorRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -84,9 +120,13 @@ export function DocumentEditor({
   const isMountedRef = useRef(true);
   const currentDocIdRef = useRef(doc.id);
 
-  const isOwner = doc.ownerEmail.toLowerCase() === activeUser.email.toLowerCase();
+  const userPermission = getUserDocumentPermission(doc, activeUser.email, workspace);
+  const isOwner = userPermission === 'owner';
+  const canEdit = userPermission === 'owner' || userPermission === 'edit';
+  const isPublic = doc.visibility === 'public';
   const ownerUser = getDisplayUser(doc.ownerEmail);
   const participantCount = 1 + doc.shares.length;
+  const attachments: DocumentAttachment[] = doc.attachments ?? [];
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -241,7 +281,7 @@ export function DocumentEditor({
   }, [updateToolbarState]);
 
   const handleEditorInput = () => {
-    if (!editorRef.current) return;
+    if (!canEdit || !editorRef.current) return;
     const html = editorRef.current.innerHTML;
     pendingHtmlRef.current = html;
     setWordCount(countWords(html));
@@ -250,6 +290,7 @@ export function DocumentEditor({
   };
 
   const handleTitleChange = (value: string) => {
+    if (!canEdit) return;
     setTitle(value);
     pendingTitleRef.current = value;
     const validation = validateDocumentTitle(value);
@@ -267,6 +308,7 @@ export function DocumentEditor({
   };
 
   const handleTitleBlur = () => {
+    if (!canEdit) return;
     const validation = validateDocumentTitle(title);
     if (!validation.valid) {
       setTitleError(validation.error || 'Document title cannot be empty.');
@@ -277,7 +319,7 @@ export function DocumentEditor({
   };
 
   const ensureEditorFocus = () => {
-    if (!editorRef.current) return;
+    if (!canEdit || !editorRef.current) return;
     const selection = window.getSelection();
     if (
       !selection ||
@@ -294,6 +336,7 @@ export function DocumentEditor({
   };
 
   const applyCommand = (command: string, value?: string) => {
+    if (!canEdit) return;
     ensureEditorFocus();
     window.document.execCommand(command, false, value);
     handleEditorInput();
@@ -301,6 +344,7 @@ export function DocumentEditor({
   };
 
   const applyBlockStyle = (style: TextBlockStyle) => {
+    if (!canEdit) return;
     ensureEditorFocus();
     const tag = style === 'h1' ? 'H1' : style === 'h2' ? 'H2' : 'P';
     window.document.execCommand('formatBlock', false, tag);
@@ -309,6 +353,7 @@ export function DocumentEditor({
   };
 
   const handleFontFamilyChange = async (nextFont: DocumentFont) => {
+    if (!canEdit) return;
     setFontFamily(nextFont);
     setSaveStatus('saving');
     try {
@@ -325,6 +370,7 @@ export function DocumentEditor({
   };
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!canEdit) return;
     const isMod = event.metaKey || event.ctrlKey;
     if (!isMod) return;
 
@@ -358,6 +404,71 @@ export function DocumentEditor({
     onOpenShare();
   };
 
+  const handleAttachSubmit = async (payload: {
+    name: string;
+    mimeType: string;
+    size: number;
+    dataUrl: string;
+  }) => {
+    const updated = await onAttachFile(payload);
+    setLastSavedAt(updated.updatedAt);
+    setIsAttachModalOpen(false);
+  };
+
+  const handleRemoveAttachmentClick = async (attachment: DocumentAttachment) => {
+    setRemovingAttachmentId(attachment.id);
+    try {
+      const updated = await onRemoveAttachment(attachment.id);
+      setLastSavedAt(updated.updatedAt);
+    } finally {
+      setRemovingAttachmentId(null);
+    }
+  };
+
+  const handleImportIntoDraft = async (payload: {
+    title: string;
+    contentHtml: string;
+    fileName: string;
+    insertMode?: DraftImportMode;
+  }) => {
+    const mode: DraftImportMode = payload.insertMode === 'replace' ? 'replace' : 'append';
+    const currentHtml = editorRef.current?.innerHTML ?? pendingHtmlRef.current;
+    const mergedHtml = mergeDraftHtml(currentHtml, payload.contentHtml, mode);
+
+    if (editorRef.current) {
+      editorRef.current.innerHTML = mergedHtml;
+    }
+    pendingHtmlRef.current = mergedHtml;
+    setWordCount(countWords(mergedHtml));
+    setIsDraftImportOpen(false);
+
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
+    setSaveStatus('saving');
+    try {
+      const saved = await onSaveDocument({ contentHtml: mergedHtml });
+      lastSavedHtmlRef.current = mergedHtml;
+      if (isMountedRef.current && currentDocIdRef.current === doc.id) {
+        setLastSavedAt(saved.updatedAt);
+        setSaveStatus('saved');
+      }
+      onNotify(
+        'success',
+        mode === 'replace'
+          ? `Replaced draft with "${payload.fileName}".`
+          : `Appended "${payload.fileName}" to draft.`
+      );
+    } catch {
+      if (isMountedRef.current) {
+        setSaveStatus('error');
+      }
+      onNotify('error', 'Imported content could not be saved.');
+    }
+  };
+
   const toolbarBtnClass = (active: boolean) =>
     `inline-flex h-8 w-8 items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 ${
       active
@@ -375,11 +486,11 @@ export function DocumentEditor({
             <button
               type="button"
               onClick={() => void handleBackClick()}
-              aria-label="Back to Dashboard"
+              aria-label={`Back to ${backLabel}`}
               className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-0 sm:px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 shrink-0 whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4 text-slate-500" aria-hidden="true" />
-              <span className="hidden lg:inline">Dashboard</span>
+              <span className="hidden lg:inline truncate max-w-[140px]">{backLabel}</span>
             </button>
 
             <div className="min-w-0 flex-1 max-w-md">
@@ -390,17 +501,20 @@ export function DocumentEditor({
                 id="doc-title-input"
                 type="text"
                 value={title}
+                readOnly={!canEdit}
                 onChange={(e) => handleTitleChange(e.target.value)}
                 onBlur={handleTitleBlur}
                 placeholder="Untitled Document"
                 aria-invalid={Boolean(titleError)}
-                className={`w-full rounded-md border px-2.5 py-1.5 text-[15px] sm:text-base font-semibold tracking-tight text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
-                  titleError
-                    ? 'border-red-300 bg-red-50/40 focus:border-red-500 focus:ring-red-500/20'
-                    : 'border-transparent hover:border-slate-200 focus:border-indigo-500 focus:bg-white focus:ring-indigo-500/20'
+                className={`w-full rounded-md border px-2.5 py-1.5 text-[15px] sm:text-base font-semibold tracking-tight text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none ${
+                  !canEdit
+                    ? 'border-transparent bg-transparent cursor-default'
+                    : titleError
+                      ? 'border-red-300 bg-red-50/40 focus:ring-2 focus:border-red-500 focus:ring-red-500/20'
+                      : 'border-transparent hover:border-slate-200 focus:ring-2 focus:border-indigo-500 focus:bg-white focus:ring-indigo-500/20'
                 }`}
               />
-              {titleError && (
+              {titleError && canEdit && (
                 <p
                   role="alert"
                   className="mt-0.5 flex items-center gap-1 px-1 text-[11px] font-medium text-red-600"
@@ -412,47 +526,60 @@ export function DocumentEditor({
             </div>
           </div>
 
-          {/* Right: Save Status, Save, Share, Switcher */}
+          {/* Right: Save Status / View only, Save, Share, Switcher */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            <div
-              role="status"
-              aria-live="polite"
-              className="hidden md:flex items-center gap-1.5 text-xs font-medium px-2 whitespace-nowrap"
-            >
-              {saveStatus === 'saving' && (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" aria-hidden="true" />
-                  <span className="text-slate-600">Saving...</span>
-                </>
-              )}
-              {saveStatus === 'saved' && (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
-                  <span className="text-slate-600">All changes saved</span>
-                </>
-              )}
-              {saveStatus === 'dirty' && (
-                <span className="text-amber-700">Unsaved changes</span>
-              )}
-              {saveStatus === 'error' && (
-                <>
-                  <AlertCircle className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
-                  <span className="text-red-600">
-                    {titleError ? 'Title required' : 'Save failed'}
-                  </span>
-                </>
-              )}
-            </div>
+            {canEdit ? (
+              <>
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="hidden md:flex items-center gap-1.5 text-xs font-medium px-2 whitespace-nowrap"
+                >
+                  {saveStatus === 'saving' && (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" aria-hidden="true" />
+                      <span className="text-slate-600">Saving...</span>
+                    </>
+                  )}
+                  {saveStatus === 'saved' && (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                      <span className="text-slate-600">All changes saved</span>
+                    </>
+                  )}
+                  {saveStatus === 'dirty' && (
+                    <span className="text-amber-700">Unsaved changes</span>
+                  )}
+                  {saveStatus === 'error' && (
+                    <>
+                      <AlertCircle className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
+                      <span className="text-red-600">
+                        {titleError ? 'Title required' : 'Save failed'}
+                      </span>
+                    </>
+                  )}
+                </div>
 
-            <button
-              type="button"
-              onClick={() => void flushSave()}
-              disabled={saveStatus === 'saving'}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 whitespace-nowrap shrink-0"
-            >
-              <Save className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-              <span>Save</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => void flushSave()}
+                  disabled={saveStatus === 'saving'}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 whitespace-nowrap shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                  <span>Save</span>
+                </button>
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0">
+                {isPublic ? (
+                  <Globe className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                )}
+                View only
+              </span>
+            )}
 
             <button
               type="button"
@@ -479,8 +606,9 @@ export function DocumentEditor({
           </div>
         </div>
 
-        {/* Sticky Formatting Toolbar */}
-        <div className="border-t border-slate-100 bg-slate-50/90 backdrop-blur-sm">
+        {/* Sticky Formatting Toolbar (hidden in View only mode) */}
+        {canEdit && (
+          <div className="border-t border-slate-100 bg-slate-50/90 backdrop-blur-sm">
           <div
             role="toolbar"
             aria-label="Text formatting toolbar"
@@ -601,6 +729,37 @@ export function DocumentEditor({
               >
                 <ListOrdered className="w-4 h-4" />
               </button>
+
+              <div className="h-5 w-px bg-slate-200 mx-0.5" aria-hidden="true" />
+
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setIsDraftImportOpen(true)}
+                aria-label="Import content into draft"
+                title="Import .md or .txt content into this draft"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-transparent px-2 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 whitespace-nowrap shrink-0"
+              >
+                <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Import into draft</span>
+              </button>
+
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setIsAttachModalOpen(true)}
+                aria-label="Attach file to document"
+                title="Upload an attachment for this document"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-transparent px-2 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 whitespace-nowrap shrink-0"
+              >
+                <Paperclip className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Attach</span>
+                {attachments.length > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-slate-200/80 px-1 text-[10px] font-semibold tabular-nums text-slate-700">
+                    {attachments.length}
+                  </span>
+                )}
+              </button>
             </div>
 
             {/* Compact mobile save status */}
@@ -621,7 +780,8 @@ export function DocumentEditor({
               </span>
             </div>
           </div>
-        </div>
+          </div>
+        )}
       </header>
 
       {/* Editor Canvas Area */}
@@ -632,7 +792,14 @@ export function DocumentEditor({
               <div className="flex items-center gap-2 min-w-0">
                 <AvatarBadge user={ownerUser} size="xs" />
                 <span className="truncate">
-                  Owned by <strong className="font-semibold text-slate-900">{ownerUser.name}</strong> · Shared with you to edit
+                  Owned by <strong className="font-semibold text-slate-900">{ownerUser.name}</strong>{' '}
+                  {workspace
+                    ? `· In ${workspace.name} · Members can edit`
+                    : canEdit
+                      ? '· Shared with you to edit'
+                      : isPublic
+                        ? '· Public document · View only'
+                        : '· View only — you cannot edit this document'}
                 </span>
               </div>
               <button
@@ -649,18 +816,19 @@ export function DocumentEditor({
           <div className="rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-900/4 px-6 sm:px-14 py-10 sm:py-14 min-h-[68vh]">
             <div
               ref={editorRef}
-              contentEditable
+              contentEditable={canEdit}
               suppressContentEditableWarning
-              role="textbox"
-              aria-multiline="true"
-              aria-label="Document content editor"
-              data-placeholder="Start writing your document..."
+              role={canEdit ? 'textbox' : 'article'}
+              aria-multiline={canEdit ? 'true' : undefined}
+              aria-readonly={!canEdit}
+              aria-label={canEdit ? 'Document content editor' : 'Document content (read-only)'}
+              data-placeholder={canEdit ? 'Start writing your document...' : ''}
               onInput={handleEditorInput}
               onKeyDown={handleEditorKeyDown}
               onKeyUp={updateToolbarState}
               onMouseUp={updateToolbarState}
               onBlur={() => {
-                if (saveStatus === 'dirty') {
+                if (canEdit && saveStatus === 'dirty') {
                   void flushSave();
                 }
               }}
@@ -668,14 +836,120 @@ export function DocumentEditor({
             />
           </div>
 
+          {/* Attachments section */}
+          {attachments.length > 0 && (
+            <section
+              aria-labelledby="doc-attachments-heading"
+              className="mt-5 rounded-xl border border-slate-200 bg-white overflow-hidden"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Paperclip className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                  <h2
+                    id="doc-attachments-heading"
+                    className="text-xs font-semibold text-slate-800"
+                  >
+                    Attachments
+                  </h2>
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    ({attachments.length})
+                  </span>
+                </div>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => setIsAttachModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Add file
+                  </button>
+                )}
+              </div>
+
+              <ul className="divide-y divide-slate-100">
+                {attachments.map((att) => {
+                  const isImage = att.mimeType.startsWith('image/');
+                  const uploader = getDisplayUser(att.uploadedBy);
+                  const isRemoving = removingAttachmentId === att.id;
+                  return (
+                    <li
+                      key={att.id}
+                      className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-slate-50/60 transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-500">
+                          {isImage ? (
+                            <ImageIcon className="w-4 h-4" aria-hidden="true" />
+                          ) : (
+                            <FileText className="w-4 h-4" aria-hidden="true" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-slate-900 truncate">
+                            {att.name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                            {formatFileSize(att.size)} · Uploaded by {uploader.name} ·{' '}
+                            {formatRelativeTimestamp(att.uploadedAt)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <a
+                          href={att.dataUrl}
+                          download={att.name}
+                          aria-label={`Download ${att.name}`}
+                          title={`Download ${att.name}`}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                          <span className="hidden sm:inline">Download</span>
+                        </a>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveAttachmentClick(att)}
+                            disabled={isRemoving}
+                            aria-label={`Remove attachment ${att.name}`}
+                            title={`Remove ${att.name}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-400 tabular-nums">
             <span>
               {isOwner ? 'You own this document' : `Owned by ${ownerUser.name}`}
+              {workspace ? ` · In ${workspace.name}` : isPublic ? ' · Public' : ' · Private'}
             </span>
             <span>Last saved {formatFullTimestamp(lastSavedAt)}</span>
           </div>
         </div>
       </main>
+
+      <AttachmentModal
+        isOpen={isAttachModalOpen}
+        documentTitle={title || doc.title}
+        onClose={() => setIsAttachModalOpen(false)}
+        onAttach={handleAttachSubmit}
+      />
+
+      <ImportModal
+        isOpen={isDraftImportOpen}
+        mode="draft"
+        targetDocumentTitle={title || doc.title}
+        onClose={() => setIsDraftImportOpen(false)}
+        onImport={handleImportIntoDraft}
+      />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { ChangeEvent, DragEvent, useEffect, useRef, useState } from 'react';
 import { AlertCircle, FileText, Upload, X } from 'lucide-react';
 import {
+  DraftImportMode,
   markdownToSafeHtml,
   plainTextToSafeHtml,
   validateImportFile,
@@ -8,14 +9,30 @@ import {
 
 interface ImportModalProps {
   isOpen: boolean;
+  mode?: 'new' | 'draft';
+  targetWorkspaceName?: string;
+  targetDocumentTitle?: string;
   onClose: () => void;
-  onImport: (payload: { title: string; contentHtml: string; fileName: string }) => Promise<void>;
+  onImport: (payload: {
+    title: string;
+    contentHtml: string;
+    fileName: string;
+    insertMode?: DraftImportMode;
+  }) => Promise<void>;
 }
 
-export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
+export function ImportModal({
+  isOpen,
+  mode = 'new',
+  targetWorkspaceName,
+  targetDocumentTitle,
+  onClose,
+  onImport,
+}: ImportModalProps) {
   const [error, setError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isReading, setIsReading] = useState(false);
+  const [insertMode, setInsertMode] = useState<DraftImportMode>('append');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -23,6 +40,7 @@ export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
       setError(null);
       setIsDragging(false);
       setIsReading(false);
+      setInsertMode('append');
       return;
     }
 
@@ -36,6 +54,9 @@ export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
   }, [isOpen, isReading, onClose]);
 
   if (!isOpen) return null;
+
+  const isDraftMode = mode === 'draft';
+  const inputId = isDraftMode ? 'ajaia-draft-file-import' : 'ajaia-file-import';
 
   const processFile = (file: File) => {
     setError(null);
@@ -63,6 +84,7 @@ export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
           title: validation.suggestedTitle!,
           contentHtml,
           fileName: file.name,
+          insertMode: isDraftMode ? insertMode : undefined,
         });
       } catch (err) {
         setError(
@@ -130,9 +152,13 @@ export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
         className="animate-modal-in w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10"
       >
         <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-slate-100">
-          <div>
-            <h2 id="import-modal-title" className="text-base font-semibold text-slate-900">
-              Import document
+          <div className="min-w-0">
+            <h2 id="import-modal-title" className="text-base font-semibold text-slate-900 truncate">
+              {isDraftMode
+                ? 'Import content into draft'
+                : targetWorkspaceName
+                  ? `Import into ${targetWorkspaceName}`
+                  : 'Import document'}
             </h2>
             <p className="mt-1 text-xs text-slate-500">
               Supported formats: .txt and .md (Max 2MB)
@@ -149,7 +175,45 @@ export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
           </button>
         </div>
 
-        <div className="p-6">
+        <div className="p-6 space-y-4">
+          {isDraftMode && (
+            <fieldset>
+              <legend className="text-xs font-medium text-slate-700 mb-2">
+                How should imported content be added?
+              </legend>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={insertMode === 'append'}
+                  onClick={() => setInsertMode('append')}
+                  className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                    insertMode === 'append'
+                      ? 'border-indigo-500 bg-indigo-50/70 text-indigo-900'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <p className="text-xs font-semibold">Append to draft</p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">Keep existing text</p>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={insertMode === 'replace'}
+                  onClick={() => setInsertMode('replace')}
+                  className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                    insertMode === 'replace'
+                      ? 'border-indigo-500 bg-indigo-50/70 text-indigo-900'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <p className="text-xs font-semibold">Replace draft</p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">Overwrite body text</p>
+                </button>
+              </div>
+            </fieldset>
+          )}
+
           <div
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
@@ -175,7 +239,7 @@ export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
 
             <input
               ref={fileInputRef}
-              id="ajaia-file-import"
+              id={inputId}
               type="file"
               onChange={handleFileChange}
               disabled={isReading}
@@ -183,7 +247,7 @@ export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
               className="sr-only"
             />
             <label
-              htmlFor="ajaia-file-import"
+              htmlFor={inputId}
               className={`mt-4 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-xs transition-colors hover:bg-slate-50 hover:border-slate-300 ${
                 isReading ? 'pointer-events-none opacity-60' : 'cursor-pointer'
               }`}
@@ -196,7 +260,7 @@ export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
           {error && (
             <div
               role="alert"
-              className="mt-4 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
+              className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" aria-hidden="true" />
               <span>{error}</span>
@@ -205,8 +269,12 @@ export function ImportModal({ isOpen, onClose, onImport }: ImportModalProps) {
         </div>
 
         <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/70 px-6 py-3.5 rounded-b-xl">
-          <span className="text-xs text-slate-500">
-            Creates a new document owned by you
+          <span className="text-xs text-slate-500 truncate pr-2">
+            {isDraftMode
+              ? `Inserts into "${targetDocumentTitle || 'current draft'}"`
+              : targetWorkspaceName
+                ? `Visible to all members of ${targetWorkspaceName}`
+                : 'Creates a new document owned by you'}
           </span>
           <button
             type="button"
