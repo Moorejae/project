@@ -145,6 +145,18 @@ test('sharing: grant, access, revoke, owner-only rules', async () => {
   assert.equal(shared.status, 201);
   assert.ok(shared.json.document.shares.some((s) => s.email === 'bob@ajaia.test'));
 
+  // Sharing creates a pending invitation; Bob must accept it before gaining access.
+  const bobInvites = await call('/api/invites', { user: 'bob@ajaia.test' });
+  assert.equal(bobInvites.status, 200);
+  assert.ok(bobInvites.json.invites.some((i) => i.kind === 'document' && i.docId === id));
+
+  const accepted = await call(`/api/documents/${id}/invite`, {
+    user: 'bob@ajaia.test',
+    method: 'POST',
+    body: { action: 'accept' },
+  });
+  assert.equal(accepted.status, 200);
+
   const bobDocs = await call('/api/documents', { user: 'bob@ajaia.test' });
   assert.ok(bobDocs.json.documents.some((d) => d.id === id));
 
