@@ -34,13 +34,54 @@ No login screen or OAuth setup is required. Use the **Active Workspace User** dr
 
 ## Persistence Architecture
 
-All documents, rich-text HTML formatting/structure, selected document font family, and sharing permissions persist across browser refreshes.
+All documents, rich-text HTML formatting/structure, selected document font family, and sharing permissions persist in a database behind a REST API.
 
-Data operations (`getDocuments`, `getDocumentById`, `createDocument`, `updateDocument`, `deleteDocument`, `shareDocument`, `revokeShare`) are isolated inside `src/services/documentService.ts`, currently backed by `localStorage` for immediate zero-config testing. This async service boundary can be swapped to a REST API or hosted database (e.g., Cloudflare D1, PostgreSQL, or Firestore) without modifying UI components.
+Data operations (`getDocuments`, `getDocumentById`, `createDocument`, `updateDocument`, `deleteDocument`, `shareDocument`, `revokeShare`) are isolated inside `src/services/documentService.ts`, which calls `/api/*` with an `X-User-Email` header identifying the active workspace user.
+
+Two interchangeable backends implement the same REST contract:
+
+- **Local / Node** — `server/` (Express + built-in `node:sqlite`, zero external services). Run with `npm run dev` (API on :8787 + Vite on :3000) or `npm start` (serves `dist/` + API on :8787).
+- **Cloudflare Worker + D1** — `worker/index.js` + `worker/wrangler.jsonc` (production). Deployed at https://cloudvoid.online.
+
+### API summary
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/health` | Health check |
+| GET | `/api/users` | Seeded workspace users |
+| GET | `/api/documents` | Documents owned by or shared with the caller |
+| POST | `/api/documents` | Create a document |
+| GET / PATCH / DELETE | `/api/documents/:id` | Read / edit / delete (owner only) |
+| POST | `/api/documents/:id/shares` | Grant access (owner only) |
+| DELETE | `/api/documents/:id/shares/:email` | Revoke access (owner only) |
+| GET / POST | `/api/documents/:id/attachments` | List / upload attachments (raw body + `X-File-Name`) |
+| GET | `/api/attachments/:id` | Download an attachment |
+
+Authentication is mocked for this scoped assignment: requests carry `X-User-Email` identifying one of the seeded users.
+
+## Local Setup & Run
+
+```bash
+npm install --legacy-peer-deps
+npm run dev          # API on :8787 + Vite on :3000 (proxies /api)
+```
+
+Or run the production build locally:
+
+```bash
+npm run build
+npm start            # Express serves dist/ + API on :8787
+```
 
 ## Testing & Verification
 
-Run unit tests for the Markdown parser, HTML escaping, and validation utilities:
+Run the API integration tests (7 tests: health, auth, document lifecycle, sharing rules, attachments, 404s):
+
+```bash
+npm test
+```
+
+Run the Markdown parser unit tests:
 
 ```bash
 npx --yes tsx --test src/utils/markdown.test.ts
@@ -51,3 +92,14 @@ Build the production bundle:
 ```bash
 npm run build
 ```
+
+## Deployment (Cloudflare)
+
+The production app runs as a Cloudflare Worker with static assets and a D1 database:
+
+```bash
+npm run build
+npx wrangler deploy --config worker/wrangler.jsonc
+```
+
+See `HANDOFF.md` for the full deploy/verification runbook and `MISTAKES.md` for lessons learned during the build.

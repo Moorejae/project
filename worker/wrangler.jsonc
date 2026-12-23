@@ -1,0 +1,22 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ajaia-docs",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ajaia-docs",
+      "database_id": "43a30490-ef58-43d1-8fff-9c20caf0ce96"
+    }
+  ],
+  "routes": [
+    { "pattern": "cloudvoid.online/*", "zone_name": "cloudvoid.online" },
+    { "pattern": "www.cloudvoid.online/*", "zone_name": "cloudvoid.online" }
+  ]
+}
