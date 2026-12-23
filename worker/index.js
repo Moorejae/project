@@ -724,7 +724,7 @@ async function handleApi(request, env, url) {
       .all();
     for (const row of wsRows) {
       const added = await env.DB.prepare(
-        "SELECT added_at FROM workspace_members WHERE workspace_id = ? AND lower(email) = ? AND status = 'pending'"
+        "SELECT added_at, role FROM workspace_members WHERE workspace_id = ? AND lower(email) = ? AND status = 'pending'"
       )
         .bind(row.id, email)
         .first();
@@ -736,6 +736,7 @@ async function handleApi(request, env, url) {
         description: row.description,
         invitedBy: row.owner_email,
         invitedAt: added?.added_at || row.updated_at,
+        role: added?.role === 'admin' || added?.role === 'viewer' ? added.role : 'editor',
       });
     }
 

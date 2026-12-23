@@ -792,7 +792,7 @@ export function listPendingInvites(email) {
   }
   const wsRows = db
     .prepare(
-      "SELECT DISTINCT w.*, m.added_at AS invited_at FROM workspaces w JOIN workspace_members m ON m.workspace_id = w.id WHERE lower(m.email) = ? AND m.status = 'pending' ORDER BY w.updated_at DESC"
+      "SELECT DISTINCT w.*, m.added_at AS invited_at, m.role AS invited_role FROM workspaces w JOIN workspace_members m ON m.workspace_id = w.id WHERE lower(m.email) = ? AND m.status = 'pending' ORDER BY w.updated_at DESC"
     )
     .all(normalized);
   for (const row of wsRows) {
@@ -804,6 +804,7 @@ export function listPendingInvites(email) {
       description: row.description,
       invitedBy: row.owner_email,
       invitedAt: row.invited_at || row.updated_at,
+      role: row.invited_role === 'admin' || row.invited_role === 'viewer' ? row.invited_role : 'editor',
     });
   }
   return invites;
