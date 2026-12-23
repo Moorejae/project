@@ -126,7 +126,8 @@ export function ShareModal({
     setEmailInput('');
   };
 
-  const participantCount = 1 + doc.shares.length;
+  const activeShares = doc.shares.filter((s) => (s.status ?? 'accepted') === 'accepted');
+  const participantCount = 1 + activeShares.length;
 
   return (
     <div
@@ -269,7 +270,12 @@ export function ShareModal({
               </h3>
               <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
                 {shareableSeededUsers.map((user) => {
-                  const hasAccess = sharedEmails.includes(user.email.toLowerCase());
+                  const existingShare = doc.shares.find(
+                    (s) => s.email.toLowerCase() === user.email.toLowerCase()
+                  );
+                  const shareStatus = existingShare?.status ?? 'accepted';
+                  const hasActiveOrPending =
+                    Boolean(existingShare) && shareStatus !== 'declined';
                   const isBusy = busyEmail === user.email.toLowerCase();
                   const selectedPermission: SharePermission =
                     memberPermissions[user.email.toLowerCase()] ?? 'edit';
@@ -287,17 +293,30 @@ export function ShareModal({
                           <p className="text-xs text-slate-500 truncate">{user.email}</p>
                         </div>
                       </div>
-                      {hasAccess ? (
+                      {hasActiveOrPending ? (
                         <button
                           key="revoke"
                           type="button"
                           onClick={() => handleRevoke(user.email)}
                           disabled={isBusy}
-                          aria-label={`Remove access for ${user.name}`}
+                          aria-label={
+                            shareStatus === 'pending'
+                              ? `Cancel invite for ${user.name}`
+                              : `Remove access for ${user.name}`
+                          }
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
                         >
-                          <UserCheck className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
-                          {isBusy ? 'Removing...' : 'Remove Access'}
+                          <UserCheck
+                            className={`w-3.5 h-3.5 ${
+                              shareStatus === 'pending' ? 'text-amber-500' : 'text-emerald-600'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          {isBusy
+                            ? 'Removing...'
+                            : shareStatus === 'pending'
+                              ? 'Pending · Cancel'
+                              : 'Remove Access'}
                         </button>
                       ) : (
                         <div className="flex items-center gap-2 shrink-0">
@@ -378,6 +397,7 @@ export function ShareModal({
                   const collaborator = getDisplayUser(share.email);
                   const isBusy = busyEmail === share.email.toLowerCase();
                   const sharePerm: SharePermission = share.permission === 'view' ? 'view' : 'edit';
+                  const shareStatus = share.status ?? 'accepted';
                   return (
                     <li
                       key={share.email}
@@ -386,40 +406,68 @@ export function ShareModal({
                       <div className="flex items-center gap-2.5 min-w-0">
                         <AvatarBadge user={collaborator} size="md" />
                         <div className="min-w-0">
-                          <p className="text-sm font-medium text-slate-900 truncate">
-                            {collaborator.name}
-                            {collaborator.email.toLowerCase() === activeUser.email.toLowerCase() && (
-                              <span className="ml-1.5 text-xs font-normal text-slate-500">(you)</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-sm font-medium text-slate-900 truncate">
+                              {collaborator.name}
+                              {collaborator.email.toLowerCase() === activeUser.email.toLowerCase() && (
+                                <span className="ml-1.5 text-xs font-normal text-slate-500">(you)</span>
+                              )}
+                            </p>
+                            {shareStatus === 'pending' && (
+                              <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 whitespace-nowrap">
+                                Pending
+                              </span>
                             )}
-                          </p>
+                            {shareStatus === 'declined' && (
+                              <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
+                                Declined
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-slate-500 truncate">
-                            {collaborator.email} · Shared {formatRelativeTimestamp(share.grantedAt)}
+                            {collaborator.email} ·{' '}
+                            {shareStatus === 'pending'
+                              ? `Invited ${formatRelativeTimestamp(share.grantedAt)}`
+                              : shareStatus === 'declined'
+                                ? 'Declined invite'
+                                : `Shared ${formatRelativeTimestamp(share.grantedAt)}`}
                           </p>
                         </div>
                       </div>
                       {isOwner ? (
                         <div className="flex items-center gap-2 shrink-0">
-                          <div className="relative flex items-center">
-                            <select
-                              aria-label={`Access level for ${collaborator.name}`}
-                              value={sharePerm}
-                              onChange={(e) =>
-                                void handlePermissionChange(
-                                  share.email,
-                                  e.target.value as SharePermission
-                                )
-                              }
+                          {shareStatus === 'declined' ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleGrant(share.email, sharePerm)}
                               disabled={isBusy}
-                              className="h-7 appearance-none rounded-md border border-slate-200 bg-white pl-2 pr-6 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
+                              className="rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
                             >
-                              <option value="edit">Can edit</option>
-                              <option value="view">View only</option>
-                            </select>
-                            <ChevronDown
-                              className="pointer-events-none absolute right-1.5 w-3 h-3 text-slate-400"
-                              aria-hidden="true"
-                            />
-                          </div>
+                              Resend
+                            </button>
+                          ) : (
+                            <div className="relative flex items-center">
+                              <select
+                                aria-label={`Access level for ${collaborator.name}`}
+                                value={sharePerm}
+                                onChange={(e) =>
+                                  void handlePermissionChange(
+                                    share.email,
+                                    e.target.value as SharePermission
+                                  )
+                                }
+                                disabled={isBusy}
+                                className="h-7 appearance-none rounded-md border border-slate-200 bg-white pl-2 pr-6 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
+                              >
+                                <option value="edit">Can edit</option>
+                                <option value="view">View only</option>
+                              </select>
+                              <ChevronDown
+                                className="pointer-events-none absolute right-1.5 w-3 h-3 text-slate-400"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleRevoke(share.email)}

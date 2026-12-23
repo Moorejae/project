@@ -86,7 +86,11 @@ export function DocumentCard({
   const visibility: DocumentVisibility = doc.visibility === 'public' ? 'public' : 'private';
   const isPublic = visibility === 'public';
   const snippet = extractPreviewSnippet(doc.contentHtml, 140, doc.title);
-  const shareCount = doc.shares.length;
+  const activeShareCount = doc.shares.filter(
+    (s) => (s.status ?? 'accepted') === 'accepted'
+  ).length;
+  const pendingShareCount = doc.shares.filter((s) => s.status === 'pending').length;
+  const shareCount = activeShareCount;
   const relativeTime = formatRelativeTimestamp(doc.updatedAt);
   const fullTime = formatFullTimestamp(doc.updatedAt);
 
@@ -293,7 +297,14 @@ export function DocumentCard({
             ) : shareCount > 0 ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 whitespace-nowrap">
                 <Users className="w-3 h-3" aria-hidden="true" />
-                {`Shared · ${shareCount}`}
+                {pendingShareCount > 0
+                  ? `Shared · ${shareCount} (+${pendingShareCount} pending)`
+                  : `Shared · ${shareCount}`}
+              </span>
+            ) : pendingShareCount > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 whitespace-nowrap">
+                <Users className="w-3 h-3" aria-hidden="true" />
+                {`Pending · ${pendingShareCount}`}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 whitespace-nowrap">

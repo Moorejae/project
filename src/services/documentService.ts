@@ -5,6 +5,7 @@ import {
   DocumentAttachment,
   DocumentShare,
   DocumentVisibility,
+  PendingInvite,
   SharePermission,
   UpdateDocumentInput,
   UpdateWorkspaceInput,
@@ -51,6 +52,7 @@ function createSeedWorkspaces(): Workspace[] {
       description: 'Shared specs, architecture notes, and release plans visible to the whole team.',
       ownerEmail: 'alice@ajaia.test',
       memberEmails: ['bob@ajaia.test'],
+      pendingMemberEmails: [],
       createdAt: fourDaysAgo,
       updatedAt: sixHoursAgo,
     },
@@ -75,6 +77,7 @@ function createSeedDocuments(): Document[] {
         {
           email: 'bob@ajaia.test',
           permission: 'edit',
+          status: 'accepted',
           grantedAt: oneDayAgo,
           grantedBy: 'alice@ajaia.test',
         },
@@ -526,8 +529,17 @@ export async function shareDocument(
     (s) => s.email.toLowerCase() === normalizedTarget
   );
   if (existingIndex !== -1) {
+    const existing = doc.shares[existingIndex];
     const updatedShares = [...doc.shares];
-    updatedShares[existingIndex] = { ...updatedShares[existingIndex], permission };
+    // Re-inviting a declined collaborator sets status back to pending
+    updatedShares[existingIndex] = {
+      ...existing,
+      permission,
+      status: existing.status === 'declined' ? 'pending' : (existing.status ?? 'accepted'),
+      grantedAt:
+        existing.status === 'declined' ? new Date().toISOString() : existing.grantedAt,
+      grantedBy: grantedByEmail.toLowerCase(),
+    };
     const updated: Document = {
       ...doc,
       shares: updatedShares,
@@ -541,6 +553,7 @@ export async function shareDocument(
   const newShare: DocumentShare = {
     email: normalizedTarget,
     permission,
+    status: 'pending',
     grantedAt: new Date().toISOString(),
     grantedBy: grantedByEmail.toLowerCase(),
   };
@@ -548,6 +561,45 @@ export async function shareDocument(
   const updated: Document = {
     ...doc,
     shares: [...doc.shares, newShare],
+    updatedAt: new Date().toISOString(),
+  };
+
+  docs[index] = updated;
+  writeDocumentsToStorage(docs);
+  return updated;
+}
+
+/**
+ * Allows an invited collaborator to accept or decline a pending document share invite.
+ */
+export async function respondToDocumentInvite(
+  id: string,
+  userEmail: string,
+  action: 'accept' | 'decline'
+): Promise<Document> {
+  await delay(60);
+  const docs = readDocumentsFromStorage();
+  const index = docs.findIndex((d) => d.id === id);
+  if (index === -1) {
+    throw new Error('Document not found.');
+  }
+
+  const doc = docs[index];
+  const normalized = userEmail.trim().toLowerCase();
+  const shareIndex = doc.shares.findIndex((s) => s.email.toLowerCase() === normalized);
+  if (shareIndex === -1) {
+    throw new Error('Invitation not found.');
+  }
+
+  const updatedShares = [...doc.shares];
+  updatedShares[shareIndex] = {
+    ...updatedShares[shareIndex],
+    status: action === 'accept' ? 'accepted' : 'declined',
+  };
+
+  const updated: Document = {
+    ...doc,
+    shares: updatedShares,
     updatedAt: new Date().toISOString(),
   };
 
@@ -649,7 +701,7 @@ export async function createWorkspace(input: CreateWorkspaceInput): Promise<Work
   await delay(60);
   const now = new Date().toISOString();
   const ownerEmail = input.ownerEmail.toLowerCase();
-  const memberEmails = Array.from(
+  const pendingMemberEmails = Array.from(
     new Set(
       (input.memberEmails ?? [])
         .map((e) => e.trim().toLowerCase())
@@ -662,7 +714,8 @@ export async function createWorkspace(input: CreateWorkspaceInput): Promise<Work
     name: input.name.trim() || 'Untitled Workspace',
     description: input.description?.trim() || '',
     ownerEmail,
-    memberEmails,
+    memberEmails: [],
+    pendingMemberEmails,
     createdAt: now,
     updatedAt: now,
   };
@@ -723,10 +776,49 @@ export async function addWorkspaceMember(
   if (current.memberEmails.some((m) => m.toLowerCase() === normalized)) {
     return current;
   }
+  const existingPending = current.pendingMemberEmails ?? [];
+  if (existingPending.some((m) => m.toLowerCase() === normalized)) {
+    return current;
+  }
 
   const updated: Workspace = {
     ...current,
-    memberEmails: [...current.memberEmails, normalized],
+    pendingMemberEmails: [...existingPending, normalized],
+    updatedAt: new Date().toISOString(),
+  };
+  workspaces[index] = updated;
+  writeWorkspacesToStorage(workspaces);
+  return updated;
+}
+
+export async function respondToWorkspaceInvite(
+  id: string,
+  userEmail: string,
+  action: 'accept' | 'decline'
+): Promise<Workspace> {
+  await delay(60);
+  const workspaces = readWorkspacesFromStorage();
+  const index = workspaces.findIndex((w) => w.id === id);
+  if (index === -1) {
+    throw new Error('Workspace not found.');
+  }
+  const current = workspaces[index];
+  const normalized = userEmail.trim().toLowerCase();
+  const pending = current.pendingMemberEmails ?? [];
+  if (!pending.some((m) => m.toLowerCase() === normalized)) {
+    throw new Error('Workspace invitation not found.');
+  }
+
+  const nextPending = pending.filter((m) => m.toLowerCase() !== normalized);
+  const nextMembers =
+    action === 'accept' && !current.memberEmails.some((m) => m.toLowerCase() === normalized)
+      ? [...current.memberEmails, normalized]
+      : current.memberEmails;
+
+  const updated: Workspace = {
+    ...current,
+    memberEmails: nextMembers,
+    pendingMemberEmails: nextPending,
     updatedAt: new Date().toISOString(),
   };
   workspaces[index] = updated;
@@ -754,11 +846,61 @@ export async function removeWorkspaceMember(
   const updated: Workspace = {
     ...current,
     memberEmails: current.memberEmails.filter((m) => m.toLowerCase() !== normalized),
+    pendingMemberEmails: (current.pendingMemberEmails ?? []).filter(
+      (m) => m.toLowerCase() !== normalized
+    ),
     updatedAt: new Date().toISOString(),
   };
   workspaces[index] = updated;
   writeWorkspacesToStorage(workspaces);
   return updated;
+}
+
+/**
+ * Returns all pending document share invites and workspace invites for the specified user.
+ */
+export async function getPendingInvites(userEmail: string): Promise<PendingInvite[]> {
+  await delay(30);
+  const normalized = userEmail.trim().toLowerCase();
+  const docs = readDocumentsFromStorage();
+  const workspaces = readWorkspacesFromStorage();
+  const invites: PendingInvite[] = [];
+
+  for (const doc of docs) {
+    const share = doc.shares.find(
+      (s) => s.email.toLowerCase() === normalized && s.status === 'pending'
+    );
+    if (share) {
+      invites.push({
+        kind: 'document',
+        id: `doc-invite-${doc.id}`,
+        docId: doc.id,
+        title: doc.title,
+        invitedBy: share.grantedBy || doc.ownerEmail,
+        invitedAt: share.grantedAt,
+        permission: share.permission === 'view' ? 'view' : 'edit',
+      });
+    }
+  }
+
+  for (const ws of workspaces) {
+    const isPending = (ws.pendingMemberEmails ?? []).some(
+      (email) => email.toLowerCase() === normalized
+    );
+    if (isPending) {
+      invites.push({
+        kind: 'workspace',
+        id: `ws-invite-${ws.id}`,
+        workspaceId: ws.id,
+        name: ws.name,
+        description: ws.description,
+        invitedBy: ws.ownerEmail,
+        invitedAt: ws.updatedAt,
+      });
+    }
+  }
+
+  return invites.sort((a, b) => Date.parse(b.invitedAt) - Date.parse(a.invitedAt));
 }
 
 export async function deleteWorkspace(id: string, requestingUserEmail: string): Promise<void> {
@@ -790,7 +932,7 @@ export function getUserDocumentPermission(
   if (doc.ownerEmail.toLowerCase() === normalized) return 'owner';
 
   const share = doc.shares.find((s) => s.email.toLowerCase() === normalized);
-  if (share) {
+  if (share && (share.status ?? 'accepted') === 'accepted') {
     return share.permission === 'view' ? 'view' : 'edit';
   }
 

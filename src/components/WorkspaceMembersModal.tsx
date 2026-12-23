@@ -58,6 +58,7 @@ export function WorkspaceMembersModal({
   const isOwner = workspace.ownerEmail.toLowerCase() === activeUser.email.toLowerCase();
   const ownerUser = getDisplayUser(workspace.ownerEmail);
   const memberEmailsLower = workspace.memberEmails.map((m) => m.toLowerCase());
+  const pendingEmailsLower = (workspace.pendingMemberEmails ?? []).map((m) => m.toLowerCase());
   const invitableSeeded = allUsers.filter(
     (u) => u.email.toLowerCase() !== workspace.ownerEmail.toLowerCase()
   );
@@ -89,7 +90,10 @@ export function WorkspaceMembersModal({
 
   const handleInviteSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const validation = validateShareEmail(emailInput, workspace.ownerEmail, memberEmailsLower);
+    const validation = validateShareEmail(emailInput, workspace.ownerEmail, [
+      ...memberEmailsLower,
+      ...pendingEmailsLower,
+    ]);
     if (!validation.valid) {
       setEmailError(validation.error || 'Invalid email address.');
       return;
@@ -172,8 +176,10 @@ export function WorkspaceMembersModal({
               <h3 className="text-xs font-medium text-slate-500 mb-2">Team directory</h3>
               <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
                 {invitableSeeded.map((user) => {
-                  const isMember = memberEmailsLower.includes(user.email.toLowerCase());
-                  const isBusy = busyEmail === user.email.toLowerCase();
+                  const lowerEmail = user.email.toLowerCase();
+                  const isMember = memberEmailsLower.includes(lowerEmail);
+                  const isPending = pendingEmailsLower.includes(lowerEmail);
+                  const isBusy = busyEmail === lowerEmail;
                   return (
                     <li
                       key={user.email}
@@ -205,6 +211,23 @@ export function WorkspaceMembersModal({
                           <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 whitespace-nowrap shrink-0">
                             <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
                             Member
+                          </span>
+                        )
+                      ) : isPending ? (
+                        isOwner ? (
+                          <button
+                            key="ws-cancel-invite"
+                            type="button"
+                            onClick={() => void handleRemove(user.email)}
+                            disabled={isBusy}
+                            aria-label={`Cancel invite for ${user.name}`}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:border-red-200 hover:bg-red-50 hover:text-red-700 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+                          >
+                            {isBusy ? 'Canceling...' : 'Pending · Cancel'}
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700 whitespace-nowrap shrink-0">
+                            Pending
                           </span>
                         )
                       ) : (
@@ -295,6 +318,50 @@ export function WorkspaceMembersModal({
               )}
             </ul>
           </div>
+
+          {(workspace.pendingMemberEmails?.length ?? 0) > 0 && (
+            <div>
+              <h3 className="text-xs font-medium text-slate-500 mb-2">Pending invitations</h3>
+              <ul className="divide-y divide-slate-100 rounded-lg border border-amber-200/80 bg-amber-50/30">
+                {(workspace.pendingMemberEmails ?? []).map((email) => {
+                  const invitee = getDisplayUser(email);
+                  const isBusy = busyEmail === email.toLowerCase();
+                  return (
+                    <li
+                      key={email}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <AvatarBadge user={invitee} size="md" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-sm font-medium text-slate-900 truncate">
+                              {invitee.name}
+                            </p>
+                            <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 whitespace-nowrap">
+                              Pending
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 truncate">{invitee.email}</p>
+                        </div>
+                      </div>
+                      {isOwner && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemove(email)}
+                          disabled={isBusy}
+                          aria-label={`Cancel invite for ${invitee.name}`}
+                          className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/70 px-6 py-3.5 rounded-b-xl">

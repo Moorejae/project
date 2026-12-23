@@ -2,6 +2,7 @@ export type AvatarColor = 'indigo' | 'emerald' | 'amber' | 'slate';
 export type DocumentFont = 'sans' | 'serif' | 'mono';
 export type SharePermission = 'edit' | 'view';
 export type DocumentVisibility = 'private' | 'public';
+export type InviteStatus = 'pending' | 'accepted' | 'declined';
 
 export interface User {
   email: string;
@@ -14,6 +15,7 @@ export interface User {
 export interface DocumentShare {
   email: string;
   permission?: SharePermission;
+  status?: InviteStatus;
   grantedAt: string;
   grantedBy: string;
 }
@@ -24,9 +26,30 @@ export interface Workspace {
   description?: string;
   ownerEmail: string;
   memberEmails: string[];
+  pendingMemberEmails?: string[];
   createdAt: string;
   updatedAt: string;
 }
+
+export type PendingInvite =
+  | {
+      kind: 'document';
+      id: string;
+      docId: string;
+      title: string;
+      invitedBy: string;
+      invitedAt: string;
+      permission: SharePermission;
+    }
+  | {
+      kind: 'workspace';
+      id: string;
+      workspaceId: string;
+      name: string;
+      description?: string;
+      invitedBy: string;
+      invitedAt: string;
+    };
 
 export interface CreateWorkspaceInput {
   name: string;

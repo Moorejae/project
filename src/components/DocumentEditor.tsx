@@ -17,7 +17,6 @@ import {
   ListOrdered,
   Loader2,
   Paperclip,
-  Save,
   Share2,
   Trash2,
   Type,
@@ -125,7 +124,8 @@ export function DocumentEditor({
   const canEdit = userPermission === 'owner' || userPermission === 'edit';
   const isPublic = doc.visibility === 'public';
   const ownerUser = getDisplayUser(doc.ownerEmail);
-  const participantCount = 1 + doc.shares.length;
+  const participantCount =
+    1 + doc.shares.filter((s) => (s.status ?? 'accepted') === 'accepted').length;
   const attachments: DocumentAttachment[] = doc.attachments ?? [];
 
   useEffect(() => {
@@ -529,47 +529,36 @@ export function DocumentEditor({
           {/* Right: Save Status / View only, Save, Share, Switcher */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {canEdit ? (
-              <>
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="hidden md:flex items-center gap-1.5 text-xs font-medium px-2 whitespace-nowrap"
-                >
-                  {saveStatus === 'saving' && (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" aria-hidden="true" />
-                      <span className="text-slate-600">Saving...</span>
-                    </>
-                  )}
-                  {saveStatus === 'saved' && (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
-                      <span className="text-slate-600">All changes saved</span>
-                    </>
-                  )}
-                  {saveStatus === 'dirty' && (
-                    <span className="text-amber-700">Unsaved changes</span>
-                  )}
-                  {saveStatus === 'error' && (
-                    <>
-                      <AlertCircle className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
-                      <span className="text-red-600">
-                        {titleError ? 'Title required' : 'Save failed'}
-                      </span>
-                    </>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => void flushSave()}
-                  disabled={saveStatus === 'saving'}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 whitespace-nowrap shrink-0"
-                >
-                  <Save className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-                  <span>Save</span>
-                </button>
-              </>
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-1.5 text-xs font-medium px-2 whitespace-nowrap"
+              >
+                {saveStatus === 'saving' && (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" aria-hidden="true" />
+                    <span className="text-slate-600">Saving...</span>
+                  </>
+                )}
+                {saveStatus === 'saved' && (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                    <span className="hidden sm:inline text-slate-600">All changes saved</span>
+                    <span className="sm:hidden text-slate-600">Saved</span>
+                  </>
+                )}
+                {saveStatus === 'dirty' && (
+                  <span className="text-amber-700">Unsaved changes</span>
+                )}
+                {saveStatus === 'error' && (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
+                    <span className="text-red-600">
+                      {titleError ? 'Title required' : 'Save failed'}
+                    </span>
+                  </>
+                )}
+              </div>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0">
                 {isPublic ? (

@@ -1,15 +1,18 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Check,
   FileText,
   FolderKanban,
   FolderOpen,
+  Mail,
   Plus,
   Search,
   Upload,
   Users,
+  X,
 } from 'lucide-react';
-import { Document, DocumentVisibility, User, Workspace } from '../types/document';
+import { Document, DocumentVisibility, PendingInvite, User, Workspace } from '../types/document';
 import { getDisplayUser, getUserDocumentPermission } from '../services/documentService';
 import { extractPreviewSnippet, formatRelativeTimestamp } from '../utils/markdown';
 import { AvatarBadge } from './AvatarBadge';
@@ -21,6 +24,7 @@ interface DashboardViewProps {
   users: User[];
   documents: Document[];
   workspaces: Workspace[];
+  pendingInvites: PendingInvite[];
   isLoading: boolean;
   onSelectUser: (user: User) => void;
   onCreateDocument: () => void;
@@ -32,6 +36,7 @@ interface DashboardViewProps {
   onDeleteDocument: (doc: Document) => void;
   onCreateWorkspace: () => void;
   onOpenWorkspace: (workspace: Workspace) => void;
+  onRespondToInvite: (invite: PendingInvite, action: 'accept' | 'decline') => Promise<void>;
 }
 
 type DashboardTab = 'all' | 'owned' | 'shared' | 'workspaces';
@@ -41,6 +46,7 @@ export function DashboardView({
   users,
   documents,
   workspaces,
+  pendingInvites,
   isLoading,
   onSelectUser,
   onCreateDocument,
@@ -52,10 +58,21 @@ export function DashboardView({
   onDeleteDocument,
   onCreateWorkspace,
   onOpenWorkspace,
+  onRespondToInvite,
 }: DashboardViewProps) {
   const [activeTab, setActiveTab] = useState<DashboardTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [openMenuDocId, setOpenMenuDocId] = useState<string | null>(null);
+  const [busyInviteId, setBusyInviteId] = useState<string | null>(null);
+
+  const handleInviteAction = async (invite: PendingInvite, action: 'accept' | 'decline') => {
+    setBusyInviteId(invite.id);
+    try {
+      await onRespondToInvite(invite, action);
+    } finally {
+      setBusyInviteId(null);
+    }
+  };
 
   const workspaceMap = useMemo(() => {
     const map = new Map<string, Workspace>();
@@ -262,6 +279,13 @@ export function DashboardView({
               {totalOwned} owned {totalOwned === 1 ? 'document' : 'documents'} · {totalShared}{' '}
               shared or public · {workspaces.length}{' '}
               {workspaces.length === 1 ? 'workspace' : 'workspaces'}
+              {pendingInvites.length > 0 && (
+                <span className="font-medium text-amber-700">
+                  {' '}
+                  · {pendingInvites.length} pending{' '}
+                  {pendingInvites.length === 1 ? 'invite' : 'invites'}
+                </span>
+              )}
             </p>
           </div>
 
@@ -346,6 +370,84 @@ export function DashboardView({
             />
           </div>
         </div>
+
+        {/* Pending Invitations Banner */}
+        {!isLoading && pendingInvites.length > 0 && (
+          <section
+            aria-labelledby="pending-invites-heading"
+            className="mt-6 rounded-xl border border-amber-200/90 bg-amber-50/40 overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-amber-200/70 bg-amber-50/70 px-4 py-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <Mail className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
+                <h2
+                  id="pending-invites-heading"
+                  className="text-xs font-semibold text-amber-950 tracking-tight"
+                >
+                  Pending Invitations
+                </h2>
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-200/80 px-1.5 text-[10px] font-semibold tabular-nums text-amber-900">
+                  {pendingInvites.length}
+                </span>
+              </div>
+            </div>
+            <ul className="divide-y divide-amber-200/60">
+              {pendingInvites.map((invite) => {
+                const inviter = getDisplayUser(invite.invitedBy);
+                const isBusy = busyInviteId === invite.id;
+                const isDoc = invite.kind === 'document';
+                return (
+                  <li
+                    key={invite.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-white/80"
+                  >
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      <AvatarBadge user={inviter} size="sm" />
+                      <div className="min-w-0">
+                        <p className="text-sm text-slate-900 leading-snug">
+                          <span className="font-semibold">{inviter.name}</span> invited you to{' '}
+                          {isDoc ? 'collaborate on ' : 'join the workspace '}
+                          <span className="font-semibold">
+                            &ldquo;{isDoc ? invite.title : invite.name}&rdquo;
+                          </span>
+                        </p>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {isDoc
+                            ? `Document · ${invite.permission === 'view' ? 'View only' : 'Can edit'}`
+                            : 'Workspace · Members can view, edit, and import files'}{' '}
+                          · {formatRelativeTimestamp(invite.invitedAt)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 sm:ml-4">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleInviteAction(invite, 'decline')}
+                        aria-label={`Decline invite for ${isDoc ? invite.title : invite.name}`}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700 transition-colors disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        Decline
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleInviteAction(invite, 'accept')}
+                        aria-label={`Accept invite for ${isDoc ? invite.title : invite.name}`}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 transition-colors disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        {isBusy ? 'Saving...' : 'Accept'}
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
 
         {/* Sections */}
         <div className="mt-8 space-y-10">

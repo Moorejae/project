@@ -93,3 +93,48 @@ test('workspace documents are visible and editable to all workspace members', ()
   assert.equal(canUserEditDocument(wsDoc, 'charlie@ajaia.test', sampleWorkspace), true);
   assert.equal(canUserAccessDocument(wsDoc, 'bob@ajaia.test', sampleWorkspace), false);
 });
+
+test('pending and declined document shares do not grant access until accepted', () => {
+  const invitedDoc: Document = {
+    ...sampleDoc,
+    shares: [
+      {
+        email: 'bob@ajaia.test',
+        permission: 'edit',
+        status: 'pending',
+        grantedAt: '2026-12-23T10:00:00Z',
+        grantedBy: 'alice@ajaia.test',
+      },
+      {
+        email: 'charlie@ajaia.test',
+        permission: 'view',
+        status: 'declined',
+        grantedAt: '2026-12-23T10:05:00Z',
+        grantedBy: 'alice@ajaia.test',
+      },
+      {
+        email: 'dana@ajaia.test',
+        permission: 'view',
+        status: 'accepted',
+        grantedAt: '2026-12-23T10:10:00Z',
+        grantedBy: 'alice@ajaia.test',
+      },
+    ],
+  };
+
+  assert.equal(getUserDocumentPermission(invitedDoc, 'bob@ajaia.test'), 'none');
+  assert.equal(canUserAccessDocument(invitedDoc, 'bob@ajaia.test'), false);
+  assert.equal(getUserDocumentPermission(invitedDoc, 'charlie@ajaia.test'), 'none');
+  assert.equal(canUserAccessDocument(invitedDoc, 'charlie@ajaia.test'), false);
+  assert.equal(getUserDocumentPermission(invitedDoc, 'dana@ajaia.test'), 'view');
+  assert.equal(canUserAccessDocument(invitedDoc, 'dana@ajaia.test'), true);
+});
+
+test('pending workspace invitees are not members until they accept', () => {
+  const wsWithPending: Workspace = {
+    ...sampleWorkspace,
+    pendingMemberEmails: ['bob@ajaia.test'],
+  };
+  assert.equal(isUserInWorkspace(wsWithPending, 'bob@ajaia.test'), false);
+  assert.equal(isUserInWorkspace(wsWithPending, 'charlie@ajaia.test'), true);
+});

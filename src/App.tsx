@@ -3,6 +3,7 @@ import {
   Document,
   DocumentFont,
   DocumentVisibility,
+  PendingInvite,
   SharePermission,
   ToastMessage,
   User,
@@ -18,12 +19,15 @@ import {
   deleteWorkspace,
   getDisplayUser,
   getDocuments,
+  getPendingInvites,
   getPersistedActiveUserEmail,
   getSeededUsers,
   getWorkspaces,
   isUserInWorkspace,
   removeDocumentAttachment,
   removeWorkspaceMember,
+  respondToDocumentInvite,
+  respondToWorkspaceInvite,
   revokeShare,
   setPersistedActiveUserEmail,
   shareDocument,
@@ -52,6 +56,7 @@ export default function App() {
 
   const [documents, setDocuments] = useState<Document[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [pendingInvites, setPendingInvites] = useState<PendingInvite[]>([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState(true);
   const [activeDoc, setActiveDoc] = useState<Document | null>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace | null>(null);
@@ -89,12 +94,14 @@ export default function App() {
     async (userEmail: string, showSkeleton = false) => {
       if (showSkeleton) setIsLoadingDocs(true);
       try {
-        const [docs, wsList] = await Promise.all([
+        const [docs, wsList, invites] = await Promise.all([
           getDocuments(userEmail),
           getWorkspaces(userEmail),
+          getPendingInvites(userEmail),
         ]);
         setDocuments(docs);
         setWorkspaces(wsList);
+        setPendingInvites(invites);
       } catch {
         pushToast('error', 'Failed to load workspace data.');
       } finally {
@@ -288,12 +295,48 @@ export default function App() {
       setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
       setDocuments((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
       const targetUser = getDisplayUser(targetEmail);
+      const updatedShare = updated.shares.find(
+        (s) => s.email.toLowerCase() === targetEmail.trim().toLowerCase()
+      );
       pushToast(
         'success',
-        `Shared with ${targetUser.name} (${permission === 'view' ? 'view only' : 'can edit'}).`
+        updatedShare?.status === 'pending'
+          ? `Invitation sent to ${targetUser.name} (${permission === 'view' ? 'view only' : 'can edit'}).`
+          : `Shared with ${targetUser.name} (${permission === 'view' ? 'view only' : 'can edit'}).`
       );
     },
     [shareTargetDoc, activeUser.email, pushToast]
+  );
+
+  const handleRespondToInvite = useCallback(
+    async (invite: PendingInvite, action: 'accept' | 'decline') => {
+      try {
+        if (invite.kind === 'document') {
+          await respondToDocumentInvite(invite.docId, activeUser.email, action);
+          pushToast(
+            action === 'accept' ? 'success' : 'info',
+            action === 'accept'
+              ? `Accepted invite for "${invite.title}".`
+              : `Declined invite for "${invite.title}".`
+          );
+        } else {
+          await respondToWorkspaceInvite(invite.workspaceId, activeUser.email, action);
+          pushToast(
+            action === 'accept' ? 'success' : 'info',
+            action === 'accept'
+              ? `Joined workspace "${invite.name}".`
+              : `Declined invite to "${invite.name}".`
+          );
+        }
+        await loadDataForUser(activeUser.email, false);
+      } catch (err) {
+        pushToast(
+          'error',
+          err instanceof Error ? err.message : 'Unable to respond to invitation.'
+        );
+      }
+    },
+    [activeUser.email, loadDataForUser, pushToast]
   );
 
   const handleUpdateSharePermission = useCallback(
@@ -424,7 +467,7 @@ export default function App() {
       setActiveWorkspace(updated);
       setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
       const invitedUser = getDisplayUser(email);
-      pushToast('success', `Added ${invitedUser.name} to ${updated.name}.`);
+      pushToast('success', `Invitation sent to ${invitedUser.name} for ${updated.name}.`);
     },
     [activeWorkspace, activeUser.email, pushToast]
   );
@@ -532,6 +575,7 @@ export default function App() {
           users={users}
           documents={documents}
           workspaces={workspaces}
+          pendingInvites={pendingInvites}
           isLoading={isLoadingDocs}
           onSelectUser={handleSelectUser}
           onCreateDocument={() => void handleCreateDocument(null)}
@@ -543,6 +587,7 @@ export default function App() {
           onDeleteDocument={(doc) => setPendingDeleteDoc(doc)}
           onCreateWorkspace={() => setIsCreateWorkspaceOpen(true)}
           onOpenWorkspace={(ws) => setActiveWorkspace(ws)}
+          onRespondToInvite={handleRespondToInvite}
         />
       )}
 
