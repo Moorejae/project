@@ -58,3 +58,19 @@ Every wrong turn, dead end, and fix. Keep this file updated so future agents don
 
 ## 12. Don't print secrets
 - **Rule:** The GitHub token and Cloudflare Global key were only ever read into env vars / headers. Never echo them, never write them into files, never commit them. `HANDOFF.md` references the *file paths* only.
+
+## 13. Cloudflare Pages auto-deploy was NOT the right path (and failed on npm ci)
+- **Symptom:** Created a Pages project `ajaia-docs` linked to the GitHub repo; the first build failed with `ERESOLVE` because Pages runs `npm clean-install` (no `--legacy-peer-deps`), and the repo's peer conflict (vite 8.4.5 vs esbuild ^0.25) broke it.
+- **Fix:** Added `.npmrc` with `legacy-peer-deps=true` (second build succeeded). But the Pages project only serves static files — `/api/*` returned the SPA HTML. The production app is a **Worker + D1**, so Pages was the wrong host. Deleted the Pages project.
+- **Lesson:** For this repo, auto-deploy = GitHub Actions → `wrangler deploy`, not Pages. Pages is only viable if the API moves elsewhere.
+
+## 14. GitHub Actions workflow failed on first run (missing secrets)
+- **Symptom:** `Deploy to Cloudflare` run failed with "In a non-interactive environment, it's necessary to set a CLOUDFLARE_API_TOKEN environment variable".
+- **Cause:** `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` repo secrets did not exist yet.
+- **Fix:** Created a scoped API token (`ajaia-docs-ci`) via `POST /user/tokens` using the Global key, then `gh secret set` for both secrets. Re-ran via an empty commit → run succeeded and the Worker redeployed.
+- **Gotcha:** `gh secret set` and `gh workflow run` require the `repo` scope; the PAT used here lacks it for secrets listing/dispatch, but `secret set` worked (it uses a different endpoint permission) and `workflow run` did not — hence the empty commit to trigger.
+- **Gotcha:** The `POST /user/tokens` response returns the token value **only once**. If you don't capture it in the same command, the token is orphaned — delete it and create a new one.
+
+## 15. "AI Studio update" never reached GitHub
+- **Observation:** The user said they pushed an update to `main` from Google AI Studio, but `main` head stayed at `46542c1` (pushed_at 19:40 UTC) and no new commits/branches/PRs appeared. Local `Downloads/ajaia/project` is identical to remote.
+- **Action:** Checked all refs, events, and recent file mtimes — no new content anywhere on disk. The AI Studio export likely did not get pushed (or went to a different repo/account). Re-check GitHub after the user confirms the push; if it lands, `git pull` and redeploy (CI will do it automatically).

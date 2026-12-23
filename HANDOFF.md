@@ -114,18 +114,26 @@ and headers `X-Auth-Key` + `X-Auth-Email`.
   - attachment upload → list → download returns exact bytes → charlie download 403
 - D1 state after cleanup: 3 users, 2 seeded docs, 1 share, 0 attachments.
 
+## CI/CD (auto-deploy on push to main)
+
+`.github/workflows/deploy.yml` runs on every push to `main` (and `workflow_dispatch`):
+`npm ci --legacy-peer-deps` → `npm run lint` → `npm test` → `npm run build` → `wrangler deploy --config worker/wrangler.jsonc`.
+
+Required GitHub repo secrets (already set):
+- `CLOUDFLARE_API_TOKEN` — scoped token `ajaia-docs-ci` (Workers Scripts Write, Workers Routes Write, DNS Read/Write, Workers Scripts Read; account + `cloudvoid.online` zone). Created 2026-12-23; the value is only in the GitHub secret, not in any file.
+- `CLOUDFLARE_ACCOUNT_ID` — `f71de1ae7b096e398932a9e669d8d789`.
+
+If the token ever needs rotating: create a new token via the Global API Key (`POST /user/tokens`), set it as the `CLOUDFLARE_API_TOKEN` secret, delete the old token.
+
+A Cloudflare Pages project (`ajaia-docs`, `ajaia-docs-9ue.pages.dev`) was briefly created to test Pages auto-deploy; it was deleted because the Worker is the production host. A `.npmrc` with `legacy-peer-deps=true` was added so `npm ci` works in CI/Pages.
+
 ## Git state
 
-```
- M package.json
- M src/services/documentService.ts
- M vite.config.ts
-?? package-lock.json
-?? server/
-?? worker/
-```
-
-Not committed yet. Recommended commit message: `feat: add Express + Cloudflare Worker backends, D1 persistence, API tests`.
+All committed and pushed. Latest commits on `main`:
+- `46542c1` feat: add Express + Cloudflare Worker backends with D1 persistence and API tests
+- `78e13ab` chore: add .npmrc with legacy-peer-deps for Cloudflare Pages build
+- `1350a9e` ci: add GitHub Actions workflow to deploy Worker on push to main
+- `44c78fd` ci: trigger deploy workflow
 
 ## What is intentionally NOT done (candidate can state in README/SUBMISSION)
 
