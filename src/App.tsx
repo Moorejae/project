@@ -17,6 +17,7 @@ import { DashboardView } from './components/DashboardView';
 import { DocumentEditor } from './components/DocumentEditor';
 import { ImportModal } from './components/ImportModal';
 import { ShareModal } from './components/ShareModal';
+import { RenameDocumentModal } from './components/RenameDocumentModal';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { ToastContainer } from './components/ToastContainer';
 
@@ -32,7 +33,9 @@ export default function App() {
   const [activeDoc, setActiveDoc] = useState<Document | null>(null);
 
   const [isImportOpen, setIsImportOpen] = useState(false);
-  const [isShareOpen, setIsShareOpen] = useState(false);
+  const [shareTargetDoc, setShareTargetDoc] = useState<Document | null>(null);
+  const [pendingRenameDoc, setPendingRenameDoc] = useState<Document | null>(null);
+  const [isRenaming, setIsRenaming] = useState(false);
   const [pendingDeleteDoc, setPendingDeleteDoc] = useState<Document | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -79,7 +82,7 @@ export default function App() {
 
       if (activeDoc && !canUserAccessDocument(activeDoc, nextUser.email)) {
         setActiveDoc(null);
-        setIsShareOpen(false);
+        setShareTargetDoc(null);
         pushToast(
           'info',
           `Switched to ${nextUser.name}. You don't have access to the previous document.`
@@ -143,26 +146,54 @@ export default function App() {
 
   const handleGrantShare = useCallback(
     async (targetEmail: string) => {
-      if (!activeDoc) return;
-      const updated = await shareDocument(activeDoc.id, targetEmail, activeUser.email);
-      setActiveDoc(updated);
+      if (!shareTargetDoc) return;
+      const updated = await shareDocument(shareTargetDoc.id, targetEmail, activeUser.email);
+      setShareTargetDoc(updated);
+      setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
       setDocuments((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
       const targetUser = getDisplayUser(targetEmail);
       pushToast('success', `Shared with ${targetUser.name}.`);
     },
-    [activeDoc, activeUser.email, pushToast]
+    [shareTargetDoc, activeUser.email, pushToast]
   );
 
   const handleRevokeShare = useCallback(
     async (targetEmail: string) => {
-      if (!activeDoc) return;
-      const updated = await revokeShare(activeDoc.id, targetEmail, activeUser.email);
-      setActiveDoc(updated);
+      if (!shareTargetDoc) return;
+      const updated = await revokeShare(shareTargetDoc.id, targetEmail, activeUser.email);
+      setShareTargetDoc(updated);
+      setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
       setDocuments((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
       const targetUser = getDisplayUser(targetEmail);
       pushToast('info', `Removed access for ${targetUser.name}.`);
     },
-    [activeDoc, activeUser.email, pushToast]
+    [shareTargetDoc, activeUser.email, pushToast]
+  );
+
+  const handleConfirmRename = useCallback(
+    async (newTitle: string) => {
+      if (!pendingRenameDoc) return;
+      setIsRenaming(true);
+      try {
+        const updated = await updateDocument(pendingRenameDoc.id, { title: newTitle });
+        setDocuments((prev) => {
+          const next = prev.map((doc) => (doc.id === updated.id ? updated : doc));
+          return next.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+        });
+        setActiveDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
+        setShareTargetDoc((prev) => (prev && prev.id === updated.id ? updated : prev));
+        pushToast('success', `Renamed to "${updated.title}".`);
+        setPendingRenameDoc(null);
+      } catch (err) {
+        pushToast(
+          'error',
+          err instanceof Error ? err.message : 'Unable to rename document.'
+        );
+      } finally {
+        setIsRenaming(false);
+      }
+    },
+    [pendingRenameDoc, pushToast]
   );
 
   const handleConfirmDelete = useCallback(async () => {
@@ -173,7 +204,9 @@ export default function App() {
       setDocuments((prev) => prev.filter((d) => d.id !== pendingDeleteDoc.id));
       if (activeDoc?.id === pendingDeleteDoc.id) {
         setActiveDoc(null);
-        setIsShareOpen(false);
+      }
+      if (shareTargetDoc?.id === pendingDeleteDoc.id) {
+        setShareTargetDoc(null);
       }
       pushToast('success', `Deleted "${pendingDeleteDoc.title}".`);
       setPendingDeleteDoc(null);
@@ -185,11 +218,11 @@ export default function App() {
     } finally {
       setIsDeleting(false);
     }
-  }, [pendingDeleteDoc, activeUser.email, activeDoc, pushToast]);
+  }, [pendingDeleteDoc, activeUser.email, activeDoc, shareTargetDoc, pushToast]);
 
   const handleBackToDashboard = useCallback(() => {
     setActiveDoc(null);
-    setIsShareOpen(false);
+    setShareTargetDoc(null);
     void loadDocumentsForUser(activeUser.email, false);
   }, [activeUser.email, loadDocumentsForUser]);
 
@@ -203,7 +236,7 @@ export default function App() {
           onSelectUser={handleSelectUser}
           onBack={handleBackToDashboard}
           onSaveDocument={handleSaveActiveDocument}
-          onOpenShare={() => setIsShareOpen(true)}
+          onOpenShare={() => setShareTargetDoc(activeDoc)}
         />
       ) : (
         <DashboardView
@@ -215,6 +248,8 @@ export default function App() {
           onCreateDocument={() => void handleCreateDocument()}
           onOpenImport={() => setIsImportOpen(true)}
           onOpenDocument={(doc) => setActiveDoc(doc)}
+          onRenameDocument={(doc) => setPendingRenameDoc(doc)}
+          onShareDocument={(doc) => setShareTargetDoc(doc)}
           onDeleteDocument={(doc) => setPendingDeleteDoc(doc)}
         />
       )}
@@ -225,18 +260,28 @@ export default function App() {
         onImport={handleImportFile}
       />
 
-      {activeDoc && (
+      {shareTargetDoc && (
         <ShareModal
-          isOpen={isShareOpen}
-          document={activeDoc}
+          isOpen={Boolean(shareTargetDoc)}
+          document={shareTargetDoc}
           activeUser={activeUser}
           allUsers={users}
-          onClose={() => setIsShareOpen(false)}
+          onClose={() => setShareTargetDoc(null)}
           onGrantShare={handleGrantShare}
           onRevokeShare={handleRevokeShare}
-          onRequestDelete={() => setPendingDeleteDoc(activeDoc)}
+          onRequestDelete={() => setPendingDeleteDoc(shareTargetDoc)}
         />
       )}
+
+      <RenameDocumentModal
+        isOpen={Boolean(pendingRenameDoc)}
+        currentTitle={pendingRenameDoc?.title || ''}
+        isSaving={isRenaming}
+        onCancel={() => {
+          if (!isRenaming) setPendingRenameDoc(null);
+        }}
+        onConfirm={(newTitle) => void handleConfirmRename(newTitle)}
+      />
 
       <DeleteConfirmModal
         isOpen={Boolean(pendingDeleteDoc)}

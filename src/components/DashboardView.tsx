@@ -1,9 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
   FolderOpen,
+  MoreVertical,
+  Pencil,
   Plus,
   Search,
+  Share2,
   Trash2,
   Upload,
   Users,
@@ -27,6 +30,8 @@ interface DashboardViewProps {
   onCreateDocument: () => void;
   onOpenImport: () => void;
   onOpenDocument: (doc: Document) => void;
+  onRenameDocument: (doc: Document) => void;
+  onShareDocument: (doc: Document) => void;
   onDeleteDocument: (doc: Document) => void;
 }
 
@@ -41,10 +46,40 @@ export function DashboardView({
   onCreateDocument,
   onOpenImport,
   onOpenDocument,
+  onRenameDocument,
+  onShareDocument,
   onDeleteDocument,
 }: DashboardViewProps) {
   const [activeTab, setActiveTab] = useState<DashboardTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [openMenuDocId, setOpenMenuDocId] = useState<string | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!openMenuDocId) return;
+
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target as Node)
+      ) {
+        setOpenMenuDocId(null);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenMenuDocId(null);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuDocId]);
 
   const { myDocs, sharedDocs } = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -100,10 +135,14 @@ export function DashboardView({
     const relativeTime = formatRelativeTimestamp(doc.updatedAt);
     const fullTime = formatFullTimestamp(doc.updatedAt);
 
+    const isMenuOpen = openMenuDocId === doc.id;
+
     return (
       <article
         key={doc.id}
-        className="group relative flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 transition-all duration-150 hover:border-slate-300 hover:shadow-md hover:shadow-slate-900/5"
+        className={`group relative flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 transition-all duration-150 hover:border-slate-300 hover:shadow-md hover:shadow-slate-900/5 ${
+          isMenuOpen ? 'z-20' : ''
+        }`}
       >
         <div>
           <div className="flex items-start justify-between gap-3">
@@ -121,18 +160,76 @@ export function DashboardView({
             </div>
 
             {isOwner && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteDocument(doc);
-                }}
-                aria-label={`Delete "${doc.title}"`}
-                title="Delete document"
-                className="relative z-10 rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40"
+              <div
+                ref={isMenuOpen ? menuContainerRef : undefined}
+                className="relative z-20 shrink-0"
               >
-                <Trash2 className="w-4 h-4" />
-              </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMenuDocId((prev) => (prev === doc.id ? null : doc.id));
+                  }}
+                  aria-haspopup="menu"
+                  aria-expanded={isMenuOpen}
+                  aria-label={`More actions for "${doc.title}"`}
+                  title="More actions"
+                  className={`rounded-md p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 ${
+                    isMenuOpen
+                      ? 'bg-slate-100 text-slate-900'
+                      : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                  }`}
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </button>
+
+                {isMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label={`Actions for "${doc.title}"`}
+                    onClick={(e) => e.stopPropagation()}
+                    className="animate-fade-in absolute right-0 top-full mt-1.5 w-44 rounded-lg border border-slate-200 bg-white p-1 shadow-lg shadow-slate-900/10 z-30"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenuDocId(null);
+                        onRenameDocument(doc);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors"
+                    >
+                      <Pencil className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                      <span>Edit name</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenuDocId(null);
+                        onShareDocument(doc);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors"
+                    >
+                      <Share2 className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                      <span>Share</span>
+                    </button>
+                    <div className="my-1 h-px bg-slate-100" aria-hidden="true" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenuDocId(null);
+                        onDeleteDocument(doc);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-red-600 hover:bg-red-50 transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
